@@ -115,6 +115,28 @@ class MailboxRowsTest {
     }
 
     @Test
+    void anOrderedPumpWritesTheStampOnEachEnqueueAndEachDelivery() {
+        Topic<String> first = Topic.of("rows.ordered.first", String.class);
+        Topic<String> second = Topic.of("rows.ordered.second", String.class);
+        Atchung bus = Atchung.create();
+        Pump pump = bus.orderedPump();
+        pump.subscribe("dev.example.D#first", first, e -> { }, 8);
+        pump.subscribe("dev.example.D#second", second, e -> { }, 8, Backpressure.FAIL, s -> s);
+
+        bus.publish(second, "x");
+        bus.publish(first, "a");
+        bus.publish(second, "x");      // supersedes, and takes the newer stamp
+        pump.drain();
+
+        assertEquals(List.of(
+                "enqueue dev.example.D#second 1 1",
+                "enqueue dev.example.D#first 1 2",
+                "enqueue dev.example.D#second 1 3",
+                "deliver dev.example.D#first 1 2",
+                "deliver dev.example.D#second 1 3"), mailboxRows());
+    }
+
+    @Test
     void theTopicRowsAreWrittenAsTheyWereBesideThem() {
         Topic<String> topic = Topic.of("rows.beside", String.class);
         Atchung bus = Atchung.create();

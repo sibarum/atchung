@@ -2,6 +2,7 @@ package sibarum.atchung;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import sibarum.probe.Cause;
 import sibarum.probe.Lane;
@@ -23,6 +24,12 @@ import sibarum.probe.Probe;
  * the queue is <em>double-buffered</em>: a drain swaps the full queue for an empty one under the lock and walks
  * the full one outside it, then hands it back as the next spare. A folding mailbox does the same with its slot
  * chain and recycles its slots, so an edge costs no allocation either.
+ *
+ * <p><b>In an ordered pump</b> ({@link Atchung#orderedPump()}) each queued message also carries its <em>stamp</em>: an
+ * arrival number from the pump's one counter, taken under this mailbox's lock as the message is queued. A write that
+ * supersedes a queued cell takes a fresh stamp, as it is relinked at the back. The pump takes each mailbox's batch
+ * with {@link #take(long)} and delivers across them one message at a time with {@link #deliverNext()}, in stamp order.
+ * A plain pump never stamps, and its mailboxes pay one null test for the feature.
  */
 final class PumpedReg<T> extends Atchung.Reg<T> {
 
@@ -41,6 +48,9 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
      */
     private final Runnable arrival;
 
+    /** The ordered pump's arrival counter, or null in a plain pump, whose mailboxes stamp nothing. */
+    private final AtomicLong clock;
+
     /** The queue, when nothing folds. Null on a folding mailbox. Guarded by the lock; swapped by each drain. */
     private ArrayDeque<T> queue;
     /**
@@ -55,6 +65,25 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
      */
     private CauseRing causes;
     private CauseRing spareCauses;
+    /**
+     * The stamps of an ordinary mailbox's queued events in an ordered pump, in step with {@link #queue} as
+     * {@link #causes} is; and the spare. Null on a folding mailbox and in a plain pump. Guarded by the lock.
+     */
+    private CauseRing stamps;
+    private CauseRing spareStamps;
+
+    /*
+     * An ordered pump's taken batch: what take(long) moved out of the mailbox and deliverNext() has not yet handed
+     * over. Touched only by the thread that drains, outside the lock; null when nothing is taken. A batch is let go
+     * (set to null) as its last message is popped, before that message's handler runs, so a drain started inside the
+     * handler takes a fresh batch rather than the one being finished.
+     */
+    private ArrayDeque<T> taken;
+    private CauseRing takenCauses;
+    private CauseRing takenStamps;
+    /** The taken chain of a folding mailbox: its first slot, kept to recycle the chain, and the next to deliver. */
+    private Slot<T> takenFirst;
+    private Slot<T> takenNext;
 
     /**
      * One queued write on a folding mailbox: a link in the arrival-ordered chain {@link #head} … {@link #tail}.
@@ -66,6 +95,8 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
         T event;
         /** The cause {@link #event} was published in; a superseding write's replaces the write it supersedes. */
         long cause;
+        /** The arrival number, in an ordered pump; a superseding write's replaces the write it supersedes. */
+        long stamp;
         Slot<T> prev;
         Slot<T> next;
     }
@@ -128,8 +159,15 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
 
     PumpedReg(String mailbox, Topic<T> topic, Subscriber<T> subscriber, int capacity, Backpressure backpressure,
               Fold<T> fold, Runnable arrival) {
+        this(mailbox, topic, subscriber, capacity, backpressure, fold, arrival, null);
+    }
+
+    /** As the constructor above, stamping each queued message from {@code clock} when it is not null. */
+    PumpedReg(String mailbox, Topic<T> topic, Subscriber<T> subscriber, int capacity, Backpressure backpressure,
+              Fold<T> fold, Runnable arrival, AtomicLong clock) {
         super(topic);
         this.arrival = arrival;
+        this.clock = clock;
         if (capacity < 1) {
             throw new IllegalArgumentException("capacity must be >= 1, was " + capacity);
         }
@@ -142,6 +180,8 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
         this.spare = fold == null ? new ArrayDeque<>(initial) : null;
         this.causes = fold == null ? new CauseRing(initial) : null;
         this.spareCauses = fold == null ? new CauseRing(initial) : null;
+        this.stamps = fold == null && clock != null ? new CauseRing(initial) : null;
+        this.spareStamps = fold == null && clock != null ? new CauseRing(initial) : null;
         this.cells = fold == null ? null : new HashMap<>();
         this.poolCap = Math.min(this.capacity, 1024);
         this.depthName = Probe.ON ? topic.name() + " depth" : null;
@@ -156,6 +196,7 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
         // On the publisher's thread, so this is the cause the event was published in.
         long cause = Cause.current();
         boolean queued = false;
+        long stamp = 0;
         synchronized (lock) {
             Object cell = fold == null ? null : fold.cell(event);
             // A write to a cell that is already queued takes no new slot, so it can never overflow, block, or be
@@ -179,7 +220,7 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
                         Atchung.fatal().fault(overflow);
                         throw overflow;
                     }
-                    enqueue(event, cell, cause);
+                    stamp = enqueue(event, cell, cause);
                     queued = true;
                 }
                 case DROP_OLDEST -> {
@@ -192,12 +233,12 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
                             Probe.mark(Lane.BUS, "drop", dropDetail);
                         }
                     }
-                    enqueue(event, cell, cause);
+                    stamp = enqueue(event, cell, cause);
                     queued = true;
                 }
                 case DROP_NEWEST -> {
                     if (supersedes || queued() < capacity) {
-                        enqueue(event, cell, cause);
+                        stamp = enqueue(event, cell, cause);
                         queued = true;
                     } else {
                         Probe.count(Lane.BUS, dropName);
@@ -215,7 +256,7 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
                         }
                     }
                     clearQueue();
-                    enqueue(event, cell, cause);
+                    stamp = enqueue(event, cell, cause);
                     queued = true;
                 }
                 case BLOCK -> {
@@ -231,7 +272,7 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
                             waiters--;
                         }
                     }
-                    enqueue(event, cell, cause);
+                    stamp = enqueue(event, cell, cause);
                     queued = true;
                     if (interrupted) {
                         Thread.currentThread().interrupt();
@@ -243,8 +284,13 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
             Probe.count(Lane.BUS, depthName, queued());
             // Which mailbox the message reached, on the publisher's thread, which says who sent it. Inside the
             // lock with the depth row, so the depth it carries is the depth this publish left.
+            // In an ordered pump the row carries the stamp as well, so a log says which message arrived first.
             if (queued && rowName != null) {
-                Probe.mark(Lane.BUS, "enqueue", rowName, queued());
+                if (clock == null) {
+                    Probe.mark(Lane.BUS, "enqueue", rowName, queued());
+                } else {
+                    Probe.mark(Lane.BUS, "enqueue", rowName, queued(), stamp);
+                }
             }
         }
         // Outside the lock, deliberately: see the field. Nothing is signalled for an event that was dropped
@@ -258,12 +304,22 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
     /**
      * Queue {@code event}, published in {@code cause}, superseding the queued write to {@code cell} if there is one.
      * Caller holds the lock.
+     *
+     * <p>In an ordered pump the stamp is taken here, under the lock, and that placement is what the pump's cut-off
+     * rests on: a message whose stamp a drain has read is already in its mailbox by the time the drain takes that
+     * mailbox's lock. It also keeps each mailbox's stamps rising from front to back.
+     *
+     * @return the stamp the message was given, or 0 in a plain pump
      */
-    private void enqueue(T event, Object cell, long cause) {
+    private long enqueue(T event, Object cell, long cause) {
+        long stamp = clock == null ? 0 : clock.incrementAndGet();
         if (fold == null) {
             queue.addLast(event);
             causes.addLast(cause);
-            return;
+            if (stamps != null) {
+                stamps.addLast(stamp);
+            }
+            return stamp;
         }
         // Looked up again rather than taken from the caller: a BLOCK publisher may have waited since it asked, and
         // another publisher may have queued this cell in the meantime.
@@ -283,6 +339,7 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
         }
         slot.event = event;
         slot.cause = cause;
+        slot.stamp = stamp;
         slot.prev = tail;
         slot.next = null;
         if (tail == null) {
@@ -291,6 +348,7 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
             tail.next = slot;
         }
         tail = slot;
+        return stamp;
     }
 
     /** Take {@code slot} out of the chain without changing the count. Caller holds the lock. */
@@ -345,6 +403,9 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
         if (fold == null) {
             queue.pollFirst();
             causes.pollFirst();
+            if (stamps != null) {
+                stamps.pollFirst();
+            }
             return;
         }
         Slot<T> oldest = head;
@@ -364,6 +425,9 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
         if (fold == null) {
             queue.clear();
             causes.clear();
+            if (stamps != null) {
+                stamps.clear();
+            }
             return;
         }
         Slot<T> slot = head;
@@ -511,5 +575,284 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
         synchronized (lock) {
             return queued() > 0;
         }
+    }
+
+    // --- an ordered pump's drain ----------------------------------------------------------------------------
+
+    /**
+     * Move every queued message stamped at or below {@code limit} out of the mailbox into the taken batch, under the
+     * lock, and leave the rest queued for a later drain. Only called when nothing is taken. The usual case, where
+     * everything queued is at or below the limit, is the plain drain's swap; a mailbox holding something newer than
+     * the limit moves its older prefix across one message at a time, which allocates nothing either.
+     *
+     * @return how many were taken
+     */
+    int take(long limit) {
+        int count = 0;
+        synchronized (lock) {
+            if (queued() == 0) {
+                return 0;
+            }
+            if (fold == null) {
+                ArrayDeque<T> q;
+                CauseRing c;
+                CauseRing s;
+                if (spare != null) {
+                    q = spare;
+                    c = spareCauses;
+                    s = spareStamps;
+                    spare = null;
+                    spareCauses = null;
+                    spareStamps = null;
+                } else {
+                    int initial = Math.min(capacity, 64);
+                    q = new ArrayDeque<>(initial);
+                    c = new CauseRing(initial);
+                    s = new CauseRing(initial);
+                }
+                if (stamps.peekLast() <= limit) {
+                    // All of it: swap, and the fresh buffers become the queue.
+                    taken = queue;
+                    takenCauses = causes;
+                    takenStamps = stamps;
+                    queue = q;
+                    causes = c;
+                    stamps = s;
+                    count = taken.size();
+                } else {
+                    while (stamps.size() > 0 && stamps.peekFirst() <= limit) {
+                        q.addLast(queue.pollFirst());
+                        c.addLast(causes.pollFirst());
+                        s.addLast(stamps.pollFirst());
+                        count++;
+                    }
+                    if (count == 0) {
+                        spare = q;
+                        spareCauses = c;
+                        spareStamps = s;
+                        return 0;
+                    }
+                    taken = q;
+                    takenCauses = c;
+                    takenStamps = s;
+                }
+            } else {
+                Slot<T> first = head;
+                if (tail.stamp <= limit) {
+                    count = slots;
+                    head = null;
+                    tail = null;
+                    slots = 0;
+                    cells.clear();
+                } else {
+                    Slot<T> last = null;
+                    Slot<T> slot = head;
+                    while (slot.stamp <= limit) {
+                        if (slot.cell != null) {
+                            cells.remove(slot.cell);
+                        }
+                        last = slot;
+                        slot = slot.next;
+                        count++;
+                    }
+                    if (count == 0) {
+                        return 0;
+                    }
+                    last.next = null;
+                    slot.prev = null;
+                    head = slot;
+                    slots -= count;
+                }
+                takenFirst = first;
+                takenNext = first;
+            }
+            delivered += count;
+            lastDrainMillis = System.currentTimeMillis();
+            if (waiters > 0) {
+                lock.notifyAll(); // as in drain(): room was made for BLOCK publishers
+            }
+        }
+        Probe.count(Lane.BUS, batchName, count);
+        return count;
+    }
+
+    /** The stamp of the next taken message, or {@link Long#MAX_VALUE} when nothing taken is left. Drain thread only. */
+    long nextStamp() {
+        if (fold == null) {
+            return taken == null ? Long.MAX_VALUE : takenStamps.peekFirst();
+        }
+        return takenNext == null ? Long.MAX_VALUE : takenNext.stamp;
+    }
+
+    /**
+     * Hand the next taken message to the subscriber, inside the cause it was published in; only when
+     * {@link #nextStamp()} found one. The message leaves the taken batch before its handler runs, so a handler asking
+     * {@link #hasQueued(Object, boolean)} does not find itself, and the batch is let go with its last message so a
+     * drain begun inside that handler starts a fresh one. The caller puts the drainer's cause back.
+     */
+    void deliverNext() {
+        if (fold == null) {
+            ArrayDeque<T> batch = taken;
+            CauseRing batchCauses = takenCauses;
+            CauseRing batchStamps = takenStamps;
+            T event = batch.pollFirst();
+            long cause = batchCauses.pollFirst();
+            long stamp = batchStamps.pollFirst();
+            boolean last = batch.isEmpty();
+            if (last) {
+                taken = null;
+                takenCauses = null;
+                takenStamps = null;
+            }
+            try {
+                if (rowName != null) {
+                    Probe.mark(Lane.BUS, "deliver", rowName, 1, stamp);
+                }
+                Cause.enter(cause);
+                subscriber.on(event);
+            } finally {
+                if (last) {
+                    offerSpare(batch, batchCauses, batchStamps);
+                }
+            }
+            return;
+        }
+        Slot<T> slot = takenNext;
+        takenNext = slot.next;
+        Slot<T> chain = null;
+        if (takenNext == null) {
+            chain = takenFirst;
+            takenFirst = null;
+        }
+        try {
+            if (rowName != null) {
+                Probe.mark(Lane.BUS, "deliver", rowName, 1, slot.stamp);
+            }
+            Cause.enter(slot.cause);
+            subscriber.on(slot.event);
+        } finally {
+            if (chain != null) {
+                recycleChain(chain);
+            }
+        }
+    }
+
+    /**
+     * Discard what is left of the taken batch: its handler threw, and as in a plain drain the rest of the throwing
+     * mailbox's batch goes with it. Drain thread only.
+     */
+    void dropTaken() {
+        if (fold == null) {
+            if (taken != null) {
+                ArrayDeque<T> batch = taken;
+                CauseRing batchCauses = takenCauses;
+                CauseRing batchStamps = takenStamps;
+                taken = null;
+                takenCauses = null;
+                takenStamps = null;
+                offerSpare(batch, batchCauses, batchStamps);
+            }
+            return;
+        }
+        Slot<T> chain = takenFirst;
+        takenFirst = null;
+        takenNext = null;
+        if (chain != null) {
+            recycleChain(chain);
+        }
+    }
+
+    /** Clear a finished batch's buffers and keep them as the next spares, unless a spare is already kept. */
+    private void offerSpare(ArrayDeque<T> batch, CauseRing batchCauses, CauseRing batchStamps) {
+        batch.clear();
+        batchCauses.clear();
+        batchStamps.clear();
+        synchronized (lock) {
+            if (spare == null) {
+                spare = batch;
+                spareCauses = batchCauses;
+                spareStamps = batchStamps;
+            }
+        }
+    }
+
+    /** Return a whole detached chain to the pool, blanked, as {@link #deliverChain} does after its walk. */
+    private void recycleChain(Slot<T> first) {
+        Slot<T> last = null;
+        int kept = 0;
+        for (Slot<T> slot = first; slot != null; ) {
+            Slot<T> next = slot.next;
+            slot.cell = null;
+            slot.event = null;
+            slot.cause = Cause.NONE;
+            slot.stamp = 0;
+            slot.prev = null;
+            if (kept < poolCap) {
+                last = slot;
+                kept++;
+            } else {
+                last.next = null;
+                break;
+            }
+            slot = next;
+        }
+        if (last != null) {
+            synchronized (lock) {
+                if (freeCount < poolCap) {
+                    last.next = free;
+                    free = first;
+                    freeCount += kept;
+                }
+            }
+        }
+    }
+
+    // --- the queued questions ----------------------------------------------------------------------------------
+
+    /**
+     * Whether a message is waiting: queued in the mailbox, or, asked on the thread draining an ordered pump, taken
+     * into its batch and not yet delivered. One lock acquisition, no allocation.
+     *
+     * @param drainThread whether the caller is the thread draining this mailbox's ordered pump right now, so that the
+     *                    taken batch, which only that thread touches, may be read
+     */
+    boolean hasQueued(boolean drainThread) {
+        synchronized (lock) {
+            if (queued() > 0) {
+                return true;
+            }
+        }
+        if (!drainThread) {
+            return false;
+        }
+        return fold == null ? taken != null : takenNext != null;
+    }
+
+    /**
+     * Whether a write to {@code cell} is waiting, in the mailbox or, on the draining thread, in an ordered pump's taken
+     * batch. One lock acquisition and no allocation; the taken batch is walked by its links, and at most one message
+     * per cell is in it.
+     */
+    boolean hasQueued(Object cell, boolean drainThread) {
+        if (fold == null) {
+            throw new IllegalArgumentException("mailbox on '" + topic().name()
+                    + "' has no Fold, so nothing in it is queued for a cell; ask whether any is queued");
+        }
+        if (cell == null) {
+            throw new IllegalArgumentException("an edge names no cell; ask whether any is queued");
+        }
+        synchronized (lock) {
+            if (cells.containsKey(cell)) {
+                return true;
+            }
+        }
+        if (drainThread) {
+            for (Slot<T> slot = takenNext; slot != null; slot = slot.next) {
+                if (cell.equals(slot.cell)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

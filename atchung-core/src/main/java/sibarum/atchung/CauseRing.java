@@ -6,7 +6,8 @@ import sibarum.probe.Cause;
  * The causes of an ordinary mailbox's queued events, kept in step with its {@code ArrayDeque}: every add, eviction,
  * clear and swap of the queue does the same here. A ring of {@code long}s, so storing a cause allocates nothing; it
  * grows as the queue does and is swapped and reused with it, so a drain still allocates nothing in steady state.
- * Not thread-safe: guarded by the mailbox's lock, or owned by the drain that detached it.
+ * Not thread-safe: guarded by the mailbox's lock, or owned by the drain that detached it. An ordered pump's mailbox
+ * keeps its arrival stamps in a second one, in step the same way.
  */
 final class CauseRing {
 
@@ -40,6 +41,16 @@ final class CauseRing {
         head = (head + 1) % items.length;
         size--;
         return cause;
+    }
+
+    /** The oldest value, left in place; only when {@link #size()} is not zero. */
+    long peekFirst() {
+        return items[head];
+    }
+
+    /** The newest value, left in place; only when {@link #size()} is not zero. */
+    long peekLast() {
+        return items[(head + size - 1) % items.length];
     }
 
     void clear() {

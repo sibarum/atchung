@@ -263,6 +263,20 @@ public final class Probe {
     }
 
     /**
+     * As {@link #mark(Lane, String, String, long)}, with the detail {@code "<subject> <n> <m>"} — a mailbox, its depth
+     * and the arrival number an ordered pump stamped the message with, say. Composed only when tracing.
+     */
+    public static void mark(Lane lane, String name, String subject, long n, long m) {
+        if (!ON || !lane.on) {
+            return;
+        }
+        counter(lane, name).bump(1L);
+        if (TRACE) {
+            emit(lane, name, subject + " " + n + " " + m);
+        }
+    }
+
+    /**
      * Register {@code what} as an open resource of {@code kind}. Pair with {@link #closed}.
      *
      * <p>Call it where the resource is created, not where it is stored, and pass the object itself — the

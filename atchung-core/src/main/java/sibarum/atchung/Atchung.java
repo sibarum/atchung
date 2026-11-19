@@ -137,6 +137,16 @@ public final class Atchung {
     }
 
     /**
+     * Create an <b>ordered</b> pump: as {@link #pump()}, but delivering in the order messages arrived across all its
+     * mailboxes rather than mailbox by mailbox. Each message is stamped with an arrival number as it is queued, and a
+     * drain merges by stamp; see {@link Pump}. For a consumer that must hear a {@code SetPalette} sent before a
+     * {@code Render} before it, whatever order the two were subscribed in.
+     */
+    public Pump orderedPump() {
+        return new Pump(this, true);
+    }
+
+    /**
      * Create a {@link Tick}: components' inboxes, drained together in rounds, in one order. See {@link Tick}.
      *
      * @param arrival called after a message from outside the tick has been staged for the next one, on the

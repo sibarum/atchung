@@ -2,7 +2,9 @@ package sibarum.atchung;
 
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
+import sibarum.probe.Cause;
 import sibarum.probe.Lane;
 import sibarum.probe.Probe;
 import sibarum.probe.Zone;
@@ -15,11 +17,48 @@ import sibarum.probe.Zone;
  *
  * <p>{@code drain()} must be called from a single thread. {@code subscribe}/{@code close} are safe
  * from any thread.
+ *
+ * <p><b>Plain or ordered.</b> A plain pump ({@link Atchung#pump()}) drains mailbox by mailbox, so the order between
+ * topics is the order they were subscribed in. An <em>ordered</em> pump ({@link Atchung#orderedPump()}) delivers its
+ * messages in the order they arrived, across all its mailboxes: each message is stamped with an arrival number as it
+ * is queued (one counter per pump, one atomic increment per message, a state write that supersedes a queued cell
+ * taking the newer stamp), and a drain merges its mailboxes by stamp. Everything else — {@link #drain(long)},
+ * {@link #wake()}, {@link Fold}, {@link Backpressure} and the overflow fault — is the same on both. A named mailbox in
+ * an ordered pump writes the stamp at the end of its {@code enqueue} and {@code deliver} rows (docs/probe.md).
+ *
+ * <p><b>Is a message waiting for me?</b> {@link #hasQueued(Subscription)} and {@link #hasQueued(Subscription, Object)}
+ * ask one subscription's mailbox, so that a long delivery can learn that what it is doing has been superseded: a
+ * newer write to its own cell, or a stop, is waiting. One lock acquisition each and no allocation.
  */
 public final class Pump {
 
     private final Atchung bus;
     private final CopyOnWriteArrayList<PumpedReg<?>> regs = new CopyOnWriteArrayList<>();
+
+    /**
+     * The arrival counter of an ordered pump, or null for a plain one. Read once at the start of each ordered drain,
+     * which then delivers nothing stamped after what it read.
+     */
+    private final AtomicLong clock;
+
+    /**
+     * The mailboxes as an array, replaced whole on subscribe and close, for an ordered drain to walk by index: the
+     * {@link #regs} list's iterator allocates, and a drain that runs per message must not. Guarded by {@link #regs}
+     * for writes; read once per drain.
+     */
+    private volatile PumpedReg<?>[] mailboxes = new PumpedReg<?>[0];
+
+    /**
+     * The thread inside an ordered drain right now, or null. The taken batches belong to it, so only it may look into
+     * them when it asks {@link #hasQueued(Subscription)}; any other thread is answered from the mailboxes alone.
+     */
+    private volatile Thread drainer;
+
+    /**
+     * Run by an ordered drain after it takes each mailbox's batch, for a test to queue a message in exactly the window
+     * the cut-off exists for. Null outside tests; package-private, so nothing else can set it.
+     */
+    Runnable afterTake;
 
     /**
      * The monitor a thread parks on in {@link #drain(long)}.
@@ -41,7 +80,17 @@ public final class Pump {
     private boolean woken;
 
     Pump(Atchung bus) {
+        this(bus, false);
+    }
+
+    Pump(Atchung bus, boolean ordered) {
         this.bus = bus;
+        this.clock = ordered ? new AtomicLong() : null;
+    }
+
+    /** @return whether this pump delivers in arrival order across its mailboxes; see {@link Atchung#orderedPump()}. */
+    public boolean isOrdered() {
+        return clock != null;
     }
 
     /**
@@ -124,8 +173,11 @@ public final class Pump {
         }
 
         PumpedReg<T> reg = new PumpedReg<>(mailbox, topic, subscriber, capacity, backpressure, fold,
-                this::arrived);
-        regs.add(reg);
+                this::arrived, clock);
+        synchronized (regs) {
+            regs.add(reg);
+            mailboxes = regs.toArray(new PumpedReg<?>[0]);
+        }
         Subscription busSub = bus.register(reg);
         return new PumpSubscription(reg, busSub);
     }
@@ -141,11 +193,79 @@ public final class Pump {
         // table, and which contains which is answered by the self-time column rather than by guesswork.
         try (Zone z = Probe.zone(Lane.BUS, "pump drain")) {
             int delivered = 0;
-            for (PumpedReg<?> reg : regs) {
-                delivered += reg.drain();
+            if (clock != null) {
+                delivered = drainOrdered();
+            } else {
+                for (PumpedReg<?> reg : regs) {
+                    delivered += reg.drain();
+                }
             }
             Probe.count(Lane.BUS, "pump delivered", delivered);
             return delivered;
+        }
+    }
+
+    /**
+     * An ordered pump's drain: read the counter, take from each mailbox, under its own lock, what is stamped at or
+     * below what was read, and deliver it merged by stamp. Indexed loops over an array, so nothing is allocated.
+     *
+     * <p><b>Why the counter is read first, and the cut-off.</b> Mailboxes are taken one after another, not at once. A
+     * message queued in mailbox A just after A was taken, followed by one queued in B before B is taken, would put
+     * B's message in this drain and A's in the next: the later message overtaking the earlier. Both are stamped after
+     * the counter was read, so the cut-off leaves both for the next drain, where they are merged in their order. And
+     * nothing at or below the cut-off is missed: its stamp was taken under its mailbox's lock before the counter was
+     * read, so it is in the mailbox when this drain takes that lock.
+     *
+     * <p>Whatever is left taken from an earlier drain (one whose handler threw, leaving other mailboxes' batches
+     * untouched; or the batches of a drain this one was started inside) is delivered first, since everything in it
+     * arrived before anything still queued.
+     */
+    private int drainOrdered() {
+        PumpedReg<?>[] boxes = mailboxes;
+        Thread self = Thread.currentThread();
+        Thread outer = drainer;
+        drainer = self;
+        long cause = Cause.current();
+        try {
+            int delivered = merge(boxes);
+            long limit = clock.get();
+            for (int i = 0; i < boxes.length; i++) {
+                boxes[i].take(limit);
+                Runnable seam = afterTake;
+                if (seam != null) {
+                    seam.run();
+                }
+            }
+            return delivered + merge(boxes);
+        } finally {
+            Cause.exit(cause);
+            drainer = outer;
+        }
+    }
+
+    /** Deliver every taken message, the lowest stamp first, until none is left. */
+    private static int merge(PumpedReg<?>[] boxes) {
+        int delivered = 0;
+        while (true) {
+            PumpedReg<?> next = null;
+            long lowest = Long.MAX_VALUE;
+            for (int i = 0; i < boxes.length; i++) {
+                long stamp = boxes[i].nextStamp();
+                if (stamp < lowest) {
+                    lowest = stamp;
+                    next = boxes[i];
+                }
+            }
+            if (next == null) {
+                return delivered;
+            }
+            try {
+                next.deliverNext();
+            } catch (RuntimeException | Error e) {
+                next.dropTaken();
+                throw e;
+            }
+            delivered++;
         }
     }
 
@@ -244,6 +364,42 @@ public final class Pump {
         return false;
     }
 
+    /**
+     * Whether a message is waiting for {@code subscription}: the question for an edge topic, or a stop, whose every
+     * message counts. Asked on the thread draining this pump, from inside a delivery, the answer also counts what an
+     * ordered drain has taken from the mailbox and not yet delivered, which is still waiting as far as the handler can
+     * tell; the delivery in progress does not count itself. Asked on any other thread, it answers from the mailbox.
+     *
+     * <p>One lock acquisition and no allocation, so a long delivery can ask between each step of its work.
+     *
+     * @param subscription a subscription made by this pump's {@code subscribe}
+     * @throws IllegalArgumentException if it was not
+     */
+    public boolean hasQueued(Subscription subscription) {
+        return mailbox(subscription).hasQueued(Thread.currentThread() == drainer);
+    }
+
+    /**
+     * Whether a message is waiting for {@code subscription} that writes {@code cell}: the question for a state topic,
+     * whose newer write for a key makes the one being delivered stale. The subscription must have been made with a
+     * {@link Fold}, and {@code cell} is what that fold names for the message being asked about. Otherwise as
+     * {@link #hasQueued(Subscription)}: one lock acquisition, no allocation.
+     *
+     * @param subscription a subscription made by this pump's {@code subscribe} with a {@link Fold}
+     * @param cell         the cell, as the subscription's {@link Fold#cell} names it; not null
+     * @throws IllegalArgumentException if the subscription is not this pump's, has no fold, or {@code cell} is null
+     */
+    public boolean hasQueued(Subscription subscription, Object cell) {
+        return mailbox(subscription).hasQueued(cell, Thread.currentThread() == drainer);
+    }
+
+    private PumpedReg<?> mailbox(Subscription subscription) {
+        if (subscription instanceof PumpSubscription s && s.pump() == this) {
+            return s.reg;
+        }
+        throw new IllegalArgumentException("not a subscription of this pump: " + subscription);
+    }
+
     private final class PumpSubscription implements Subscription {
         private final PumpedReg<?> reg;
         private final Subscription busSub;
@@ -252,6 +408,10 @@ public final class Pump {
         PumpSubscription(PumpedReg<?> reg, Subscription busSub) {
             this.reg = reg;
             this.busSub = busSub;
+        }
+
+        Pump pump() {
+            return Pump.this;
         }
 
         @Override
@@ -281,7 +441,10 @@ public final class Pump {
             }
             active = false;
             busSub.close();
-            regs.remove(reg);
+            synchronized (regs) {
+                regs.remove(reg);
+                mailboxes = regs.toArray(new PumpedReg<?>[0]);
+            }
         }
     }
 }

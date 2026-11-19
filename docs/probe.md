@@ -143,6 +143,12 @@ seq,t_mono_ns,t_wall,thread,lane,kind,cause,detail
 9,5310800,2026-10-19T03:12:39.101440Z,vexel-component-worker,bus,deliver,,dev.example.Worker#onJob 1
 ```
 
+A named mailbox in an **ordered** pump (`Atchung.orderedPump()`) writes the same rows with the message's arrival
+number, its stamp, at the end: `enqueue` is `<mailbox> <depth> <stamp>`, and `deliver` is one row per message,
+`<mailbox> 1 <stamp>`, since an ordered drain interleaves its mailboxes rather than handing each a batch. The stamps
+come from one counter per pump, so across all its mailboxes they say which message arrived first; a fold that
+supersedes a cell writes the newer stamp. A plain pump's rows are as above.
+
 An unnamed mailbox writes none of them. A `FAIL` mailbox writes its `drop` before the `Fatal` policy runs, so it is
 the last row that mailbox writes. Each row costs what the `<topic> depth` row costs: the name is fixed at subscribe,
 the detail is composed only when tracing (`Probe.mark(lane, kind, subject, n)`), and nothing is done when the probe

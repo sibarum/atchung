@@ -115,6 +115,11 @@ final class Ledger {
         return out.size() <= limit ? out : out.subList(0, limit);
     }
 
+    /** When the ledger began, on {@link System#nanoTime()}: an entry's {@code nanos} counts from here. */
+    long origin() {
+        return origin;
+    }
+
     int liveCount() {
         return live.size();
     }

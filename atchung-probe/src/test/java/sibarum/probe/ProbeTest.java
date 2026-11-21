@@ -61,6 +61,27 @@ class ProbeTest {
     }
 
     @Test
+    void theLedgerCanBeReadWhileTheProcessRuns() {
+        Object kept = new Object();
+        Object released = new Object();
+        Probe.opened(Lane.GPU, "SnapshotHandle", kept);
+        Probe.opened(Lane.GPU, "SnapshotHandle", released);
+        Probe.closed(Lane.GPU, "SnapshotHandle", released);
+        LedgerSnapshot s = Probe.ledger(1_000).orElseThrow();
+        LedgerSnapshot.Kind k = s.kinds().stream().filter(x -> x.kind().equals("SnapshotHandle")).findFirst()
+                .orElseThrow();
+        assertEquals(2, k.opened());
+        assertEquals(1, k.closed());
+        assertEquals(1, k.live());
+        LedgerSnapshot.Open open = s.oldest().stream().filter(o -> o.kind().equals("SnapshotHandle")).findFirst()
+                .orElseThrow();
+        assertEquals("gpu", open.lane());
+        assertTrue(open.openedNanos() >= 0 && open.openedNanos() <= System.nanoTime() - Probe.originNanos(),
+                "on the probe's clock: " + open.openedNanos());
+        assertEquals(kept, kept);
+    }
+
+    @Test
     void aZoneOnAnUnselectedLaneRecordsNothingAndDoesNotThrow() {
         Lane.SHADER.on = false;
         try (Zone z = Probe.zone(Lane.SHADER, "not-recorded")) {

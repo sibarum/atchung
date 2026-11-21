@@ -292,6 +292,27 @@ public final class Probe {
         }
     }
 
+    /**
+     * The ledger as of now: every kind's opened and closed counts, how many resources are open, and the
+     * {@code oldest} longest-open of them. Empty when the probe is off, since the ledger exists only while it is on.
+     * Any thread; it copies, so a reader holds nothing the ledger needs.
+     */
+    public static java.util.Optional<LedgerSnapshot> ledger(int oldest) {
+        if (!ON || LEDGER == null) {
+            return java.util.Optional.empty();
+        }
+        List<LedgerSnapshot.Kind> kinds = new java.util.ArrayList<>();
+        for (String kind : LEDGER.kinds()) {
+            kinds.add(new LedgerSnapshot.Kind(kind, LEDGER.opened(kind), LEDGER.closed(kind)));
+        }
+        List<LedgerSnapshot.Open> open = new java.util.ArrayList<>();
+        long shift = LEDGER.origin() - ORIGIN;
+        for (Ledger.Entry e : LEDGER.oldest(Math.max(0, oldest))) {
+            open.add(new LedgerSnapshot.Open(e.kind(), e.lane().key(), e.seq(), e.nanos() + shift, e.thread()));
+        }
+        return java.util.Optional.of(new LedgerSnapshot(kinds, LEDGER.liveCount(), open));
+    }
+
     /** Strike {@code what} off the ledger. Call it from {@code close()}, not from a cleaner. */
     public static void closed(Lane lane, String kind, Object what) {
         if (ON && lane.on) {

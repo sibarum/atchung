@@ -301,6 +301,66 @@ class OrderedPumpTest {
     }
 
     @Test
+    void aLimitedDrainLeavesTheRestForTheNextInArrivalOrder() {
+        Atchung bus = Atchung.create();
+        Pump pump = bus.orderedPump();
+        List<String> heard = new ArrayList<>();
+        pump.subscribe(A, heard::add, 16);
+        pump.subscribe(B, heard::add, 16);
+
+        bus.publish(A, "a1");
+        bus.publish(B, "b1");
+        bus.publish(A, "a2");
+        assertEquals(2, pump.drain(2));
+        assertEquals(List.of("a1", "b1"), heard);
+
+        bus.publish(B, "b2");       // after a2, which was taken by the first drain and left
+        bus.publish(A, "a3");
+        assertEquals(2, pump.drain(2));
+        assertEquals(List.of("a1", "b1", "a2", "b2"), heard, "the left one first, then what came after");
+        assertEquals(1, pump.drain(2));
+        assertEquals(List.of("a1", "b1", "a2", "b2", "a3"), heard);
+        assertEquals(0, pump.drain(2));
+    }
+
+    @Test
+    void aHandlerAsksAboutWhatALimitedDrainLeftTaken() {
+        Atchung bus = Atchung.create();
+        Pump pump = bus.orderedPump();
+        List<Boolean> asked = new ArrayList<>();
+        Subscription[] a = new Subscription[1];
+        a[0] = pump.subscribe(A, s -> asked.add(pump.hasQueued(a[0])), 16);
+
+        bus.publish(A, "a1");
+        bus.publish(A, "a2");
+        assertEquals(1, pump.drain(1));
+        assertEquals(1, pump.drain(1));
+        assertEquals(List.of(true, false), asked, "a2, left taken, still waits as a1's handler sees it");
+    }
+
+    @Test
+    void aTimedLimitedDrainDeliversWhatWasLeftWithoutParking() {
+        Atchung bus = Atchung.create();
+        Pump pump = bus.orderedPump();
+        List<String> heard = new ArrayList<>();
+        pump.subscribe(A, heard::add, 16);
+        bus.publish(A, "a1");
+        bus.publish(A, "a2");
+        assertEquals(1, pump.drain(TimeUnit.SECONDS.toNanos(5), 1));
+        long start = System.nanoTime();
+        assertEquals(1, pump.drain(TimeUnit.SECONDS.toNanos(5), 1));
+        assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(1), "the left one, at once");
+        assertEquals(List.of("a1", "a2"), heard);
+    }
+
+    @Test
+    void aLimitIsAnOrderedPumpsAndAtLeastOne() {
+        Atchung bus = Atchung.create();
+        assertThrows(IllegalStateException.class, () -> bus.pump().drain(1));
+        assertThrows(IllegalArgumentException.class, () -> bus.orderedPump().drain(0));
+    }
+
+    @Test
     void aThrowingHandlerLosesTheRestOfItsOwnBatchAndNoOtherMailboxs() {
         for (boolean ordered : new boolean[] {false, true}) {
             Atchung bus = Atchung.create();

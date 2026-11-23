@@ -194,7 +194,7 @@ public final class Pump {
         try (Zone z = Probe.zone(Lane.BUS, "pump drain")) {
             int delivered = 0;
             if (clock != null) {
-                delivered = drainOrdered();
+                delivered = drainOrdered(Integer.MAX_VALUE);
             } else {
                 for (PumpedReg<?> reg : regs) {
                     delivered += reg.drain();
@@ -220,14 +220,17 @@ public final class Pump {
      * untouched; or the batches of a drain this one was started inside) is delivered first, since everything in it
      * arrived before anything still queued.
      */
-    private int drainOrdered() {
+    private int drainOrdered(int max) {
         PumpedReg<?>[] boxes = mailboxes;
         Thread self = Thread.currentThread();
         Thread outer = drainer;
         drainer = self;
         long cause = Cause.current();
         try {
-            int delivered = merge(boxes);
+            int delivered = merge(boxes, max);
+            if (delivered >= max) {
+                return delivered;   // what is still taken is the next drain's, first, before anything is taken anew
+            }
             long limit = clock.get();
             for (int i = 0; i < boxes.length; i++) {
                 boxes[i].take(limit);
@@ -236,17 +239,17 @@ public final class Pump {
                     seam.run();
                 }
             }
-            return delivered + merge(boxes);
+            return delivered + merge(boxes, max - delivered);
         } finally {
             Cause.exit(cause);
             drainer = outer;
         }
     }
 
-    /** Deliver every taken message, the lowest stamp first, until none is left. */
-    private static int merge(PumpedReg<?>[] boxes) {
+    /** Deliver taken messages, the lowest stamp first, until none is left or {@code max} were delivered. */
+    private static int merge(PumpedReg<?>[] boxes, int max) {
         int delivered = 0;
-        while (true) {
+        while (delivered < max) {
             PumpedReg<?> next = null;
             long lowest = Long.MAX_VALUE;
             for (int i = 0; i < boxes.length; i++) {
@@ -267,6 +270,49 @@ public final class Pump {
             }
             delivered++;
         }
+        return delivered;
+    }
+
+    /**
+     * Deliver at most {@code max} queued events, in their order of arrival, on the calling thread: a batch limit, for a
+     * consumer that paces itself (a daemon delivering a frame at a time). What is left waits for the next drain and is
+     * delivered first there, so the order across drains is still the order of arrival, and a handler's
+     * {@link #hasQueued} still counts it.
+     *
+     * <p><b>An ordered pump's only.</b> A plain pump drains mailbox by mailbox, and a limit there would starve the
+     * later mailboxes behind a busy earlier one.
+     *
+     * @param max the most to deliver; at least one
+     * @return the number of events delivered, at most {@code max}
+     * @throws IllegalArgumentException when {@code max} is less than one
+     * @throws IllegalStateException    on a plain pump
+     */
+    public int drain(int max) {
+        if (max < 1) {
+            throw new IllegalArgumentException("a drain delivers at least one event, not " + max);
+        }
+        if (clock == null) {
+            throw new IllegalStateException("a drain limit is an ordered pump's: a plain pump drains mailbox by"
+                    + " mailbox, and a limit would starve the later mailboxes");
+        }
+        try (Zone z = Probe.zone(Lane.BUS, "pump drain")) {
+            int delivered = drainOrdered(max);
+            Probe.count(Lane.BUS, "pump delivered", delivered);
+            return delivered;
+        }
+    }
+
+    /**
+     * {@link #drain(long)} with a batch limit: deliver at most {@code max} events, waiting up to {@code timeoutNanos}
+     * when there are none. An ordered pump's only, as {@link #drain(int)}.
+     */
+    public int drain(long timeoutNanos, int max) {
+        int delivered = drain(max);
+        if (delivered > 0 || timeoutNanos <= 0) {
+            return delivered;
+        }
+        park(timeoutNanos);
+        return drain(max);
     }
 
     /**

@@ -80,16 +80,27 @@ public final class ReliableEndpoint {
      * {@code null} if it is not one of ours (bad length or protocol id).
      */
     public Packet process(byte[] datagram) {
+        return process(datagram, true);
+    }
+
+    /**
+     * As {@link #process(byte[])}, recording the packet as received only when {@code received}: the peer's acks of
+     * our packets are absorbed either way, but a packet whose contents the caller is about to drop must not be
+     * acknowledged, or the peer retires what it carried and never sends it again.
+     */
+    public Packet process(byte[] datagram, boolean received) {
         Packet packet = PacketCodec.decode(datagram, protocolId);
         if (packet == null) {
             return null;
         }
-        // Record that we received this sequence (for our own outgoing ack bitfield).
-        int seq = packet.sequence();
-        if (remoteSequence < 0 || SequenceMath.moreRecent(seq, remoteSequence)) {
-            remoteSequence = seq;
+        if (received) {
+            // Record that we received this sequence (for our own outgoing ack bitfield).
+            int seq = packet.sequence();
+            if (remoteSequence < 0 || SequenceMath.moreRecent(seq, remoteSequence)) {
+                remoteSequence = seq;
+            }
+            recvSeq[seq & MASK] = seq;
         }
-        recvSeq[seq & MASK] = seq;
 
         // Absorb the peer's acknowledgement of our packets.
         applyAck(packet.ack(), packet.ackBits());

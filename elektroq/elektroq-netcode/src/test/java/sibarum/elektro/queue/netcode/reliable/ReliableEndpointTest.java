@@ -25,6 +25,22 @@ class ReliableEndpointTest {
         assertFalse(SequenceMath.moreRecent(100, 200));
     }
 
+    /** A packet processed but not kept (its data dropped) is not acknowledged, so its sender sends it again. */
+    @Test
+    void aPacketNotKeptIsNotAcknowledged() {
+        ReliableEndpoint sender = new ReliableEndpoint(PROTO);
+        ReliableEndpoint receiver = new ReliableEndpoint(PROTO);
+        byte[] s0 = sender.stamp(PacketType.DATA, EMPTY); // seq 0, dropped by the receiver
+        byte[] s1 = sender.stamp(PacketType.DATA, EMPTY); // seq 1, kept
+
+        receiver.process(s0, false);
+        receiver.process(s1);
+
+        Packet ack = PacketCodec.decode(receiver.stamp(PacketType.DATA, EMPTY), PROTO);
+        assertEquals(1, ack.ack(), "the kept packet is the latest received");
+        assertFalse((ack.ackBits() & (1 << 0)) != 0, "seq 0, not kept, is not acknowledged");
+    }
+
     @Test
     void ackBitfieldReflectsReceivedSequences() {
         ReliableEndpoint sender = new ReliableEndpoint(PROTO);

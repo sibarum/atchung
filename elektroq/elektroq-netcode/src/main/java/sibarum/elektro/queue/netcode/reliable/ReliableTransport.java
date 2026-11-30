@@ -211,9 +211,21 @@ public final class ReliableTransport implements Transport {
             return; // not ours: foreign or corrupt datagram, dropped before creating any state
         }
         Session s = sessions.computeIfAbsent(source.handle(), h -> new Session(source));
+        // Data from the server proves it accepted us, even when its ACCEPT is still on the way (lost, or overtaken:
+        // the server may send the moment it accepts, as DefaultConduit's hello does). Taking it as the ACCEPT keeps
+        // the data. Data to a session not established is dropped, and then must not be acknowledged: the sender would
+        // retire what it carried, and a reliable-ordered channel would wait for it for ever.
+        boolean implicitAccept = packet.type() == PacketType.DATA && role == Role.CLIENT && !s.established;
+        if (implicitAccept) {
+            s.established = true;
+        }
+        boolean kept = packet.type() != PacketType.DATA || s.established;
         synchronized (s) {
-            s.endpoint.process(bytes); // absorb acks / update RTT + loss
+            s.endpoint.process(bytes, kept); // absorb acks / update RTT + loss; acknowledge only what is kept
             s.lastReceivedNanos = System.nanoTime();
+        }
+        if (implicitAccept) {
+            peerListener.onConnected(source);
         }
 
         switch (packet.type()) {

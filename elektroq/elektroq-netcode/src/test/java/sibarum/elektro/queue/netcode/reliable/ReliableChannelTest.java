@@ -134,4 +134,48 @@ class ReliableChannelTest {
                     "sequenced delivery must be strictly forward; got " + received);
         }
     }
+
+    /**
+     * A server that sends the moment it sees a client connect, as {@code DefaultConduit} does with its hello: that data
+     * leaves with the {@code ACCEPT}, and under jitter it can reach the client first. The client must take it, not drop
+     * it, and above all not acknowledge a packet it dropped, which would leave the ordered channel waiting for ever.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void dataThatOvertakesTheAcceptIsDeliveredNotDroppedAndAcked() throws Exception {
+        int n = 20;
+        for (long seed = 1; seed <= 8; seed++) {
+            String endpoint = "chan-ep-" + ENDPOINTS.incrementAndGet();
+            SimParams jitter = new SimParams(15, 10, 0.0, 0.0, seed);
+            ReliableTransport s = ReliableTransport.of(new SimTransport(LocalTransport.listening(endpoint), jitter),
+                    ReliableTransport.Role.SERVER, 50, 20_000);
+            ReliableTransport c = ReliableTransport.of(new SimTransport(LocalTransport.connecting(endpoint), jitter),
+                    ReliableTransport.Role.CLIENT, 50, 20_000);
+            try {
+                s.onPeer(new sibarum.elektro.queue.transport.PeerListener() {
+                    @Override public void onConnected(PeerId peer) {
+                        for (int i = 0; i < n; i++) {
+                            s.send(peer, 0, DeliveryMode.RELIABLE_ORDERED, ByteBuffer.wrap(intBytes(i)));
+                        }
+                    }
+                    @Override public void onDisconnected(PeerId peer) { }
+                });
+                List<Integer> received = new CopyOnWriteArrayList<>();
+                CountDownLatch all = new CountDownLatch(n);
+                c.onNetcodeMessage((p, channel, payload) -> { received.add(toInt(payload)); all.countDown(); });
+                c.onPeer(NO_OP);
+                s.start().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                c.start().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertTrue(all.await(5, TimeUnit.SECONDS), "seed " + seed + ": got " + received.size() + "/" + n);
+                List<Integer> expected = new ArrayList<>();
+                for (int i = 0; i < n; i++) {
+                    expected.add(i);
+                }
+                assertEquals(expected, received, "seed " + seed);
+            } finally {
+                c.close();
+                s.close();
+            }
+        }
+    }
 }

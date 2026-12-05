@@ -2,6 +2,7 @@ package sibarum.atchung;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import sibarum.probe.Cause;
@@ -156,6 +157,8 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
     private final String rowName;
     /** The whole detail of this mailbox's {@code drop} row, {@code <mailbox> <policy>}; null exactly when {@link #rowName} is. */
     private final String dropDetail;
+    /** The keys this mailbox takes, or null for all of them. Only ever set on a keyed topic: see Topic.keyed. */
+    private final Set<?> keys;
 
     PumpedReg(String mailbox, Topic<T> topic, Subscriber<T> subscriber, int capacity, Backpressure backpressure,
               Fold<T> fold, Runnable arrival) {
@@ -165,9 +168,20 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
     /** As the constructor above, stamping each queued message from {@code clock} when it is not null. */
     PumpedReg(String mailbox, Topic<T> topic, Subscriber<T> subscriber, int capacity, Backpressure backpressure,
               Fold<T> fold, Runnable arrival, AtomicLong clock) {
+        this(mailbox, topic, subscriber, capacity, backpressure, fold, arrival, clock, null);
+    }
+
+    /**
+     * As the constructor above, queueing only messages whose key is in {@code keys}, or every message when it is
+     * null: a {@link Inbox}'s key filter, for a pump's mailbox. A message it does not take is never queued, so it
+     * wakes nobody.
+     */
+    PumpedReg(String mailbox, Topic<T> topic, Subscriber<T> subscriber, int capacity, Backpressure backpressure,
+              Fold<T> fold, Runnable arrival, AtomicLong clock, Set<?> keys) {
         super(topic);
         this.arrival = arrival;
         this.clock = clock;
+        this.keys = keys == null ? null : Set.copyOf(keys);
         if (capacity < 1) {
             throw new IllegalArgumentException("capacity must be >= 1, was " + capacity);
         }
@@ -193,6 +207,9 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
 
     @Override
     void doDeliver(T event) {
+        if (keys != null && !keys.contains(topic().filterKeyOf(event))) {
+            return;                                 // not a key this mailbox takes: never queued, wakes nobody
+        }
         // On the publisher's thread, so this is the cause the event was published in.
         long cause = Cause.current();
         boolean queued = false;

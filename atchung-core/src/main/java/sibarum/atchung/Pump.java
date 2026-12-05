@@ -162,7 +162,24 @@ public final class Pump {
      */
     public <T> Subscription subscribe(String mailbox, Topic<T> topic, Subscriber<T> subscriber,
                                       int capacity, Backpressure backpressure, Fold<T> fold) {
+        return subscribe(mailbox, topic, subscriber, capacity, backpressure, fold, null);
+    }
+
+    /**
+     * As {@link #subscribe(String, Topic, Subscriber, int, Backpressure, Fold)}, queueing only messages whose key is in
+     * {@code keys}, as {@link Inbox#subscribe(Topic, Subscriber, int, java.util.Set)} filters: a message with another
+     * key is never queued, so it neither takes a slot nor wakes the pump's thread. {@code null} for every message.
+     *
+     * @throws IllegalArgumentException when {@code keys} is given and {@code topic} has no key to filter by
+     */
+    public <T> Subscription subscribe(String mailbox, Topic<T> topic, Subscriber<T> subscriber,
+                                      int capacity, Backpressure backpressure, Fold<T> fold,
+                                      java.util.Set<?> keys) {
         Objects.requireNonNull(topic, "topic");
+        if (keys != null && !topic.keyed()) {
+            throw new IllegalArgumentException(topic.name() + " has no key to filter by: only a state topic, or an"
+                    + " edge that declared a key, has one");
+        }
         Objects.requireNonNull(subscriber, "subscriber");
         Objects.requireNonNull(backpressure, "backpressure");
         if (mailbox != null && (mailbox.isEmpty() || mailbox.indexOf(' ') >= 0)) {
@@ -173,7 +190,7 @@ public final class Pump {
         }
 
         PumpedReg<T> reg = new PumpedReg<>(mailbox, topic, subscriber, capacity, backpressure, fold,
-                this::arrived, clock);
+                this::arrived, clock, keys);
         synchronized (regs) {
             regs.add(reg);
             mailboxes = regs.toArray(new PumpedReg<?>[0]);

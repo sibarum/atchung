@@ -377,6 +377,32 @@ public final class Probe {
         return ON && TRACE && lane.on;
     }
 
+    /**
+     * Whether the GPU's work is being timed on the device, pass by pass and draw by draw, and told as late {@link
+     * #span}s on the {@link Lane#GPU} lane (supirvast's {@code PassTimes}, vexelray's {@code DrawTimes}). Needs the
+     * GPU lane, and on top of it either {@code -Dprobe.passes=true} ({@code PROBE_PASSES=true}) at launch or {@link
+     * #timePasses} since. Never on by itself, not even in a run with every lane on: it adds work to every submission
+     * and a row for every dispatch, tens of thousands a second in a simulation. Read once per submission and per
+     * frame, so turning it on or off takes effect at the next of each.
+     */
+    public static boolean passesTimed() {
+        return ON && Lane.GPU.on && passesTimed;
+    }
+
+    /**
+     * Turns the timing of each GPU pass and draw on or off while the process runs ({@link #passesTimed}).
+     *
+     * @return whether it is now as asked: {@code false} when turning it on in a run without the GPU lane, where
+     *         nothing would be told
+     */
+    public static boolean timePasses(boolean on) {
+        passesTimed = on;
+        return passesTimed() == on;
+    }
+
+    /** Whether {@link #passesTimed} was asked, at launch or since. */
+    private static volatile boolean passesTimed = flag("probe.passes", "PROBE_PASSES");
+
     // --- live sinks --------------------------------------------------------
 
     /**

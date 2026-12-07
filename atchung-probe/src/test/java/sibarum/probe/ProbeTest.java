@@ -36,6 +36,19 @@ class ProbeTest {
     }
 
     @Test
+    void passTimingIsOffUntilAskedAndTurnsOnAndOffWhileRunning() {
+        assertFalse(Probe.passesTimed(), "every lane on is not timing every pass: that is asked for apart");
+        try {
+            assertTrue(Probe.timePasses(true));
+            assertTrue(Probe.passesTimed());
+            assertTrue(Probe.timePasses(false));
+            assertFalse(Probe.passesTimed());
+        } finally {
+            Probe.timePasses(false);
+        }
+    }
+
+    @Test
     void aCounterKeepsItsPeakNotJustItsMean() {
         Probe.count(Lane.BUS, "depth", 1);
         Probe.count(Lane.BUS, "depth", 1);

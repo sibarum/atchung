@@ -32,6 +32,7 @@ PROBE=all                    # the same thing, and the form a native binary unde
 | `probe.format` | `PROBE_FORMAT` | `text` (default) or `csv` — the correlation log, [below](#reading-a-run-back-the-correlation-csv). Implies `probe.trace` |
 | `probe.stacks` | `PROBE_STACKS` | record allocation stacks in the resource ledger |
 | `probe.top` | `PROBE_TOP` | rows per lane in the rollup (default 12) |
+| `probe.passes` | `PROBE_PASSES` | time each GPU pass and draw on the device, as late spans on the `gpu` lane. Off even with every lane on; `Probe.timePasses(boolean)` turns it on and off while the process runs (ottermate's `gpu on` / `gpu off`) |
 
 A rollup is always printed at exit, through a shutdown hook. `probe.every` exists because a shutdown hook
 does not run on a hard kill, and the run worth profiling is often the one that ends that way.

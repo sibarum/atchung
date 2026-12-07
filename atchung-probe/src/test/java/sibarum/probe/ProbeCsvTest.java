@@ -49,6 +49,20 @@ class ProbeCsvTest {
     }
 
     @Test
+    void aSpanToldLateSaysWhenItBeganOnTheRowsClock() throws IOException {
+        long began = System.nanoTime() - 5_000_000L;
+        Probe.span(Lane.APP, "csv.late", began, 1_250_000L, "queue=compute");
+        String row = rowsFor("csv.late").get(0);
+        String detail = row.substring(row.lastIndexOf(",") + 1);
+        String[] words = detail.split(" ");
+        assertEquals("1.25ms", words[0], "the length first, as a zone's: " + detail);
+        assertEquals("at=" + (began - Probe.originNanos()), words[1], "then its start on t_mono_ns's clock");
+        assertEquals("queue=compute", words[2], "then what the caller said");
+        long told = Long.parseLong(row.split(",")[1]);
+        assertTrue(told > began - Probe.originNanos(), "written after it began, in order with every other row");
+    }
+
+    @Test
     void theFirstRowNamesThisProcesssCauses() throws IOException {
         String first = lines().get(1);
         assertTrue(first.contains(",cause.process,"), "the row after the header introduces the process: " + first);

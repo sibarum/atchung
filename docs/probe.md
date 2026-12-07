@@ -374,7 +374,14 @@ try (Zone z = Probe.zone(Lane.APP, "recompute")) { ... } // spans need no guard 
 
 Probe.opened(Lane.GPU, "MyTarget", this);                // in the constructor
 Probe.closed(Lane.GPU, "MyTarget", this);                // in close()
+
+Probe.span(Lane.GPU, "pass p2g", began, nanos, "queue=compute submit=12"); // timed elsewhere, told late
 ```
+
+`Probe.span` is for a span whose time is known only after it ran, as GPU work's is once its fence is seen. It is
+counted in the rollup like a zone, and its row reads `<duration> at=<start> [detail]`, the start on the same clock as
+the CSV's `t_mono_ns`, so a reader can put it where it happened. The row is written when it is told, in order with
+the rest.
 
 Three rules, and they are the whole discipline:
 

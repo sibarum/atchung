@@ -198,6 +198,31 @@ public final class Probe {
         return Zone.STACKS.get().push(span(lane, name, true), System.nanoTime());
     }
 
+    /**
+     * A span timed somewhere else and told now: work on the GPU, say, whose start and length are known only once its
+     * fence has been seen, long after it ran. Counted in the rollup as a {@link #zone} is, and traced with the detail
+     * {@code "<duration> at=<start>[ <detail>]"}, the start on the rows' own clock (the CSV's {@code t_mono_ns}), so a
+     * reader places it where it happened rather than where it was told. The row itself is written now, in order with
+     * every other; a reader that takes a span's whole detail for its duration finds none here and leaves it alone.
+     *
+     * @param startNanos when it began, on {@link System#nanoTime()}'s clock
+     * @param nanos      how long it took
+     * @param detail     what else a reader needs (which queue, which submission), or {@code null}; build it only under
+     *                   {@link #ON} and the lane's {@link Lane#on()}
+     */
+    public static void span(Lane lane, String name, long startNanos, long nanos, String detail) {
+        if (!ON || !lane.on) {
+            return;
+        }
+        Tally tally = span(lane, name, false);
+        tally.record(nanos);
+        tally.recordSelf(nanos);
+        if (TRACE) {
+            emit(lane, name, dur(nanos) + " at=" + (startNanos - ORIGIN)
+                    + (detail == null || detail.isEmpty() ? "" : " " + detail));
+        }
+    }
+
     /** One observation of {@code name}, counting 1. */
     public static void count(Lane lane, String name) {
         count(lane, name, 1L);

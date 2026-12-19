@@ -575,4 +575,64 @@ class ChainTreeTest {
 
         assertTrue(r.log().endsWith("took Both[left=Reply[n=9], right=Answer[said=a]];"), r.log());
     }
+
+    // ------------------------------------------------------------------------------------------- a child that stops
+
+    @Test
+    void aChainBranchThatStopsArrivesWithStopped() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> quits = Chain.start("quits", r.ledger(), r.start)
+                .then(Object.class, r.ledger, r.took)      // gives no outcome: the run ends here
+                .build();
+        Chain<S, Object, Object> outer = Chain.start("outer", r.ledger, r.start)
+                .any(quits.asBranch())                     // no bound: before Stopped, this waited forever
+                .then(Stopped.class, r.ledger, r.took)
+                .build();
+
+        r.begin(outer, "go");
+
+        assertEquals("start go;start go;took go;took Stopped[chain=quits, at=took];", r.log(),
+                "the child ended at a step that gave nothing, and the wait that started it heard so");
+    }
+
+    @Test
+    void aChainBranchThatHoldsHasNotStopped() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> holds = Chain.start("holds", r.ledger(), r.start)
+                .then(Object.class, r.ledger, r.hold).forever()
+                .then(Answer.class, r.ledger, r.pass)
+                .build();
+        Chain<S, Object, Object> outer = Chain.start("outer", r.ledger, r.start)
+                .any(holds.asBranch())
+                .then(Object.class, r.ledger, r.took)
+                .build();
+
+        r.begin(outer, "go");
+        assertEquals("start go;start go;hold;", r.log(), "a held run gives no outcome yet, and has not ended");
+
+        r.send(new Answer("yes"));
+        assertEquals("start go;start go;hold;answered yes;pass Answer[said=yes];took Answer[said=yes];", r.log());
+    }
+
+    @Test
+    void anAllWithABranchThatStoppedGoesOnWithMissing() {
+        Rig r = new Rig();
+        Chain<S, Object, Reply> left = Chain.start("left", r.ledger(), r.start)
+                .any(REPLIES).forever()
+                .then(Reply.class, r.ledger, r.pass)
+                .build(Reply.class);
+        Chain<S, Object, Answer> quits = Chain.start("quits", r.ledger, r.start)
+                .then(Object.class, r.ledger, r.took)
+                .build(Answer.class);
+        Chain<S, Object, Object> both = Chain.start("both", r.ledger, r.start)
+                .all(left.asBranch(), quits.asBranch()).as(Both::new)
+                .then(Both.class, r.ledger, r.took)
+                .or(Missing.class, r.ledger, r.took)
+                .build();
+
+        r.begin(both, "go");
+
+        assertEquals("start go;start go;start go;took go;took Missing;", r.log(),
+                "the stopped branch did not come back as waited for, so the ALL went on with Missing at once");
+    }
 }

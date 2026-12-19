@@ -48,7 +48,8 @@ public abstract class Branch<X> {
 
     /**
      * A chain used as a branch, from {@link Chain#asBranch()}. It starts with the outcome the wait was entered with,
-     * runs as a child of the waiting run, and arrives with what it ends with. Its own bound is a deadline on the whole
+     * runs as a child of the waiting run, and arrives with what it ends with: its last outcome, or a {@link Stopped}
+     * when it ended at a step that gave none. Its own bound is a deadline on the whole
      * of it; without one, each of its waits keeps its own, so it ends (ruling 4).
      */
     public static final class OfChain<X> extends Branch<X> {

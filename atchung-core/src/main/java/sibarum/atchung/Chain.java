@@ -30,7 +30,8 @@ import sibarum.probe.Probe;
  *
  * <ul>
  *   <li><b>A step gives its outcome</b> through its {@link Out} ({@link Out#result}), since what it returns is its
- *       ledger's next state. A step that gives none ends the run.</li>
+ *       ledger's next state. A step that gives none, and holds nothing, ends the run; a child run then arrives at
+ *       the wait that started it with a {@link Stopped}.</li>
  *   <li><b>The outcome's type picks the next step.</b> Each step link after the first names the type it takes, and may
  *       have alternatives ({@link Builder#or}), matched in the order declared, as a {@code catch} is. An outcome none of
  *       them takes ends the run there.</li>
@@ -163,6 +164,14 @@ public final class Chain<T, A, R> {
             return;
         }
         ended(run, outcome, owner);
+    }
+
+    /**
+     * The step at {@code run}'s position gave no outcome and held nothing, so the run ends there: a child run's
+     * arrives at the wait that started it with a {@link Stopped}. From inside a delivery to {@code owner}.
+     */
+    void stopped(Run run, Inbox owner) {
+        ended(run, new Stopped(name, labelAt(run.position())), owner);
     }
 
     /** The run ended with {@code outcome}: a child run's arrives at the wait that started it. */

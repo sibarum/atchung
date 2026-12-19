@@ -117,6 +117,8 @@ public final class Ledger<T> {
             }
             if (out.outcome != null) {
                 run.chain().advance(run, out.outcome, owner);
+            } else if (run != null && out.held == null) {
+                run.chain().stopped(run, owner);   // sent with the step's sends, so taken back if it throws
             }
             out.commit();
             group = out.group();

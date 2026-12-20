@@ -722,10 +722,10 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
                 takenStamps = null;
             }
             try {
+                Cause.enter(cause);   // first, so the deliver row is in the cause it delivers, not the last one's
                 if (rowName != null) {
                     Probe.mark(Lane.BUS, "deliver", rowName, 1, stamp);
                 }
-                Cause.enter(cause);
                 subscriber.on(event);
             } finally {
                 if (last) {
@@ -742,10 +742,10 @@ final class PumpedReg<T> extends Atchung.Reg<T> {
             takenFirst = null;
         }
         try {
+            Cause.enter(slot.cause);   // first, as above
             if (rowName != null) {
                 Probe.mark(Lane.BUS, "deliver", rowName, 1, slot.stamp);
             }
-            Cause.enter(slot.cause);
             subscriber.on(slot.event);
         } finally {
             if (chain != null) {

@@ -589,8 +589,16 @@ public final class Tick {
     private void fanOut(Topic<?> topic, Object event, long cause, long run, int hops) {
         Atchung.Reg<?>[] regs = bus.registered(topic);
         if (regs == null) {
-            // As Atchung.publish counts it: a send nobody hears is the shape of "the message never arrived".
-            Probe.count(Lane.BUS, topic.name());
+            // As Atchung.publish counts it: a send nobody hears is the shape of "the message never arrived". Counted in
+            // the cause it was sent in, as a publish's count is, so a reader following that cause sees it go nowhere.
+            if (Probe.ON) {
+                long previous = Cause.enter(cause);
+                try {
+                    Probe.count(Lane.BUS, topic.name());
+                } finally {
+                    Cause.exit(previous);
+                }
+            }
             return;
         }
         // The bus's snapshot, as a publish walks it: one registration set for the whole fan-out, and no iterator.

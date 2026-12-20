@@ -63,7 +63,9 @@ public final class Cause {
 
     /** What kind of thing a source is. Its letter is what {@link #format} writes. */
     public enum Kind {
-        INPUT('i'), TIMER('t'), COMMAND('c'), IO('o'), MAILBOX('m'), BOOT('b'), OTHER('x');
+        INPUT('i'), TIMER('t'), COMMAND('c'), IO('o'), MAILBOX('m'), BOOT('b'), OTHER('x'),
+        /** A run of a chain made a cause of its own (atchung's {@code Chain.Builder.runsAreCauses}): one source per chain. */
+        RUN('r');
 
         private final char letter;
 

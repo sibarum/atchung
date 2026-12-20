@@ -1,5 +1,7 @@
 package sibarum.atchung;
 
+import sibarum.probe.Cause;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -89,8 +91,25 @@ public final class Ledger<T> {
         run(transaction.step(), transaction.args(), transaction.run);
     }
 
-    /** One step, with its arguments and the run it is in (null for none). */
+    /**
+     * One step, with its arguments and the run it is in (null for none): in the run's own cause when it has one
+     * ({@link Chain.Builder#runsAreCauses}), through its commit, so what the state's listeners do carries the run too.
+     */
     private void run(Step<T, ?> step, Object args, Chain.Run run) {
+        long cause = run == null ? Cause.NONE : run.life().cause;
+        if (cause == Cause.NONE) {
+            take(step, args, run);
+            return;
+        }
+        long previous = Cause.enter(cause);
+        try {
+            take(step, args, run);
+        } finally {
+            Cause.exit(previous);
+        }
+    }
+
+    private void take(Step<T, ?> step, Object args, Chain.Run run) {
         if (!declared.contains(step)) {
             throw new IllegalArgumentException("step not declared on the ledger at '" + topic.name() + "': "
                     + step.name());

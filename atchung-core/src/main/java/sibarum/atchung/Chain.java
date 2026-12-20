@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
+import sibarum.probe.Cause;
 import sibarum.probe.Lane;
 import sibarum.probe.Probe;
 
@@ -88,8 +89,12 @@ public final class Chain<T, A, R> {
     /** The chain's own default bound ({@link Builder#boundedBy}), or null for the tick's. */
     private final Bound byDefault;
     private final String stepName; // the probe's mark for a step taken, built once
+    /** Where its runs' causes come from ({@link Builder#runsAreCauses}), or null when a run works in what it was sent in. */
+    private final Cause.Source causes;
 
-    private Chain(String name, Ledger<T> first, List<Link> links, Class<R> ends, Bound byDefault) {
+    private Chain(String name, Ledger<T> first, List<Link> links, Class<R> ends, Bound byDefault,
+            Cause.Source causes) {
+        this.causes = causes;
         this.name = name;
         this.first = first;
         this.links = links.toArray(new Link[0]);
@@ -128,7 +133,15 @@ public final class Chain<T, A, R> {
     /** A new run, starting with {@code args}: the message that, sent to {@link #topic()}, starts it. */
     public Step.Transaction<T> with(A args) {
         long id = nextRunId();
-        return start(args, new Run(this, id, 0, Life.root(id)));
+        long cause = Cause.NONE;
+        if (causes != null) {
+            cause = causes.next();
+            if (Probe.ON) {
+                // On a row of the cause it began in, naming the run's as the cause column writes one.
+                Probe.mark(Lane.BUS, stepName, "begins " + id + " " + Cause.format(cause));
+            }
+        }
+        return start(args, new Run(this, id, 0, Life.root(id, cause)));
     }
 
     /** This chain as a branch of another chain's wait: see {@link Branch.OfChain}. */
@@ -231,20 +244,27 @@ public final class Chain<T, A, R> {
     static final class Life {
         final long group;
         final Parent parent;
+        /** The cause every step of the run works in ({@link Builder#runsAreCauses}), or {@link Cause#NONE}. */
+        final long cause;
         /** Set by the lane of the wait that cut it; read by later rounds, which the tick's rounds order after it. */
         private volatile boolean cut;
 
-        private Life(long group, Parent parent) {
+        private Life(long group, Parent parent, long cause) {
             this.group = group;
             this.parent = parent;
+            this.cause = cause;
         }
 
         static Life root(long id) {
-            return new Life(id, null);
+            return root(id, Cause.NONE);
+        }
+
+        static Life root(long id, long cause) {
+            return new Life(id, null, cause);
         }
 
         static Life child(Parent parent) {
-            return new Life(parent.life().group, parent);
+            return new Life(parent.life().group, parent, parent.life().cause);
         }
 
         /** Whether this run, or any run it is a child of, has been cut off. */
@@ -508,6 +528,7 @@ public final class Chain<T, A, R> {
         private Ledger<T> first;
         private Topic<? extends A> heard;
         private Bound byDefault;
+        private boolean causes;
 
         private Builder(String name) {
             this.name = name;
@@ -633,6 +654,20 @@ public final class Chain<T, A, R> {
             return this;
         }
 
+        /**
+         * Make each run of this chain a cause of its own ({@link Cause.Kind#RUN}, one source per chain, named
+         * {@code "chain <name>"}): every step of the run works in it, whatever message it was delivered in, so what a
+         * step sends, commits or makes another part do carries the run, as a click's cause carries the work it sets
+         * off. A run started under another cause marks the link ({@code begins}, the run's id and its cause, on a row
+         * of the cause it began in), and so does a message from outside the run that a wait of it takes
+         * ({@code heard}). A run of another chain started as a branch of this one's wait works in this one's cause.
+         * Without it a step works in the cause of what delivered it, as before.
+         */
+        public Builder<T, A> runsAreCauses() {
+            this.causes = true;
+            return this;
+        }
+
         /** Bound every link of this chain that states nothing by {@code bound}, rather than by the tick's default. */
         public Builder<T, A> boundedBy(Duration bound) {
             this.byDefault = Bound.of(bound);
@@ -659,7 +694,8 @@ public final class Chain<T, A, R> {
                     }
                 }
             }
-            Chain<T, A, R> chain = new Chain<>(name, first, links, ends, byDefault);
+            Chain<T, A, R> chain = new Chain<>(name, first, links, ends, byDefault,
+                    causes ? Cause.source("chain " + name, Cause.Kind.RUN) : null);
             if (heard != null) {
                 first.owner().subscribe(heard, event -> first.run(chain.with(event)), first.capacity);
             }

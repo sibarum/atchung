@@ -33,6 +33,8 @@ public final class Sender<T> {
     private final java.util.List<? super T> collected;
     /** For a {@link #paced} sender: wait for room in each hearer before publishing. */
     private final boolean paced;
+    /** For a {@link #daemon} sender: a send made inside a cause carries it, and only one made in none begins one. */
+    private final boolean keeps;
 
     Sender(Inbox inbox, Topic<T> topic) {
         this.inbox = inbox;
@@ -41,6 +43,7 @@ public final class Sender<T> {
         this.source = null;
         this.collected = null;
         this.paced = false;
+        this.keeps = false;
     }
 
     private Sender(Atchung bus, Topic<T> topic, Cause.Source source) {
@@ -48,12 +51,17 @@ public final class Sender<T> {
     }
 
     private Sender(Atchung bus, Topic<T> topic, Cause.Source source, boolean paced) {
+        this(bus, topic, source, paced, false);
+    }
+
+    private Sender(Atchung bus, Topic<T> topic, Cause.Source source, boolean paced, boolean keeps) {
         this.inbox = null;
         this.topic = topic;
         this.bus = bus;
         this.source = source;
         this.collected = null;
         this.paced = paced;
+        this.keeps = keeps;
     }
 
     private Sender(Topic<T> topic, java.util.List<? super T> collected) {
@@ -63,6 +71,7 @@ public final class Sender<T> {
         this.source = null;
         this.collected = collected;
         this.paced = false;
+        this.keeps = false;
     }
 
     /**
@@ -74,6 +83,18 @@ public final class Sender<T> {
     public static <T> Sender<T> outside(Atchung bus, Topic<T> topic, Cause.Source source) {
         return new Sender<>(Objects.requireNonNull(bus, "bus"), Objects.requireNonNull(topic, "topic"),
                 Objects.requireNonNull(source, "source"));
+    }
+
+    /**
+     * {@link #outside}, except that a send made inside a cause carries it, and only one made in none begins a new cause
+     * of {@code source}: for a thread off every tick that both reads from outside and handles deliveries, a daemon. Its
+     * own reads are in no cause and begin one, as input does; what it sends while handling a message, or at the end of
+     * a batch it entered a cause for, is that message's doing and says so (vexelray-framework's
+     * {@code docs/plans/flows-first.md}, P2: a flow run's cause reaches through a daemon).
+     */
+    public static <T> Sender<T> daemon(Atchung bus, Topic<T> topic, Cause.Source source) {
+        return new Sender<>(Objects.requireNonNull(bus, "bus"), Objects.requireNonNull(topic, "topic"),
+                Objects.requireNonNull(source, "source"), false, true);
     }
 
     /**
@@ -125,7 +146,8 @@ public final class Sender<T> {
             if (paced && !awaitRoom(event)) {
                 return;
             }
-            long previous = Cause.enter(source.next());
+            long now = Cause.current();
+            long previous = Cause.enter(keeps && now != Cause.NONE ? now : source.next());
             try {
                 bus.publish(topic, event);
             } finally {

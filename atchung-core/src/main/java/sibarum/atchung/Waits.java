@@ -112,6 +112,12 @@ final class Waits {
         long run = Runs.current();
         for (Ear ear : ears.toArray(new Ear[0])) {
             if (!ear.open.closed && (run == Runs.NONE || run == ear.open.run.id()) && ear.hears(event)) {
+                long cause = ear.open.run.life().cause;
+                if (Probe.ON && cause != sibarum.probe.Cause.NONE && cause != sibarum.probe.Cause.current()) {
+                    // A message from outside the run, taken by it: a row of its own cause, naming the run's.
+                    Probe.mark(Lane.BUS, ear.open.run.chain().stepName(),
+                            "heard " + ear.open.run.id() + " " + sibarum.probe.Cause.format(cause));
+                }
                 ear.open.arrive(this, ear.branch, ear.arrival(event));
             }
         }

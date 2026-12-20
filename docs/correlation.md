@@ -37,7 +37,7 @@ source; the low 30 are the sequence number:
 | Bits | What |
 | --- | --- |
 | 20 | **Process**, random at startup. Written once into the log's header and the probe's first row, with the application, pid and start time, so it names its process |
-| 4 | **Kind** of source: `i` input, `t` timer, `c` command (automation, agent), `o` I/O completion, `m` mailbox, `b` boot, `x` other |
+| 4 | **Kind** of source: `i` input, `t` timer, `c` command (automation, agent), `o` I/O completion, `m` mailbox, `b` boot, `x` other, `r` a run of a chain (added 2026-12-20) |
 | 10 | **Source**: its index, given when it registers. 1,024 per process |
 | 30 | **Sequence**, per source. `0` is the source's default cause; each cause it begins takes the next. A billion before it wraps, which at a thousand causes a second is twelve days |
 
@@ -97,6 +97,22 @@ codec reads them as optional fields.) So the cause is **negotiated**, within pro
 and timers, the automation server (each command its own `c` cause, so an agent's command and everything it did
 share an ID), file watching, and the framework's offload pool, which binds the submitter's cause around each task
 it runs. Each is a one-line wrap at the place the outside world comes in.
+
+**A run of a chain may be a cause of its own** (added 2026-12-20, for vexelray-framework's
+`docs/plans/flows-first.md` P2). A chain built with `runsAreCauses()` gives each run a cause of kind `r`, one source
+per chain (`chain <name>`). The ledger enters it around each of the run's steps and their commit, so what a step
+sends, what its state's listeners do, a job it asks, and a run of another chain started as a branch of its wait all
+carry the run, whatever message delivered the step. That is the one place a cause begins that is not the outside
+world: a run gathers messages that came in under several causes (the click that started it, the press that ended
+its wait, a job's reply) into one piece of work, and a reader wants that piece as one. The links are rows, never lost:
+`begins <run id> <run's cause>` on a row of the cause the run began in, and `heard <run id> <run's cause>` on a row of
+each message from outside the run that a wait of it took. Opt-in, so every existing chain's steps work in what
+delivered them, as before.
+
+**A daemon's send keeps the cause it is made in** (`Sender.daemon`, added the same day): a daemon both reads from
+outside and handles deliveries, so only a send made in no cause begins one of its own. What it sends while handling a
+message, or as its bindings publish what a message changed, carries that message's cause. `Sender.outside` is
+unchanged: every send a cause of its own, for a thread that only reads from outside.
 
 ## Logs and the probe
 

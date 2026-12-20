@@ -202,6 +202,7 @@ public final class Ledger<T> {
         private final List<Heard<T, ?>> heard = new ArrayList<>();
         private int maxDepth;
         private Undo undo;
+        private Ledger<T> built;
 
         private Builder(T initial) {
             this.initial = initial;
@@ -255,8 +256,23 @@ public final class Ledger<T> {
             Objects.requireNonNull(owner, "owner");
             @SuppressWarnings({"unchecked", "rawtypes"})
             Class<Step.Transaction<T>> type = (Class) Step.Transaction.class;
-            return new Ledger<>(this, owner, Topic.edge(Objects.requireNonNull(topicName, "topicName"), type),
+            built = new Ledger<>(this, owner, Topic.edge(Objects.requireNonNull(topicName, "topicName"), type),
                     capacity);
+            return built;
+        }
+
+        /**
+         * The ledger {@link #build} made from this builder. For whoever declares steps on a builder and hands it on:
+         * the part it is handed to declares its own steps and builds it, and the declarer runs its steps on the ledger
+         * built. A generated wiring does this for a flow's steps on a component's ledger.
+         *
+         * @throws IllegalStateException if it is not built yet
+         */
+        public Ledger<T> built() {
+            if (built == null) {
+                throw new IllegalStateException("this ledger is not built yet: whoever it was handed to builds it");
+            }
+            return built;
         }
     }
 }

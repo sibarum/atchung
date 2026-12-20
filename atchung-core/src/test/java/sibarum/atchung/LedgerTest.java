@@ -61,6 +61,22 @@ class LedgerTest {
     }
 
     @Test
+    void aBuilderHandedOnGivesTheLedgerItsHolderBuilt() {
+        Atchung bus = Atchung.create();
+        Tick tick = bus.tick(null);
+        Ledger.Builder<Notes> b = Ledger.of(new Notes(List.of()));
+        Step<Notes, String> declaredFirst = b.step("first", (notes, line, out) -> notes.with("first " + line));
+        assertThrows(IllegalStateException.class, b::built, "nothing to give before it is built");
+
+        Ledger<Notes> notes = b.build(tick.inbox("notes"), "test.notes", 16);   // as the part handed it would
+        assertEquals(notes, b.built());
+
+        bus.publish(b.built().topic(), declaredFirst.with("one"));
+        tick.run(later());
+        assertEquals(List.of("first one"), notes.state().value().lines());
+    }
+
+    @Test
     void transactionsRunOneAtATimeEachOnWhatThePreviousLeft() {
         Atchung bus = Atchung.create();
         Tick tick = bus.tick(null);

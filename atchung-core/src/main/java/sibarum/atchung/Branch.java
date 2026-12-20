@@ -2,6 +2,8 @@ package sibarum.atchung;
 
 import java.time.Duration;
 import java.util.Objects;
+import java.util.function.BiPredicate;
+import java.util.function.Function;
 
 /**
  * What a wait in a {@link Chain} waits for: a message on a topic, or a whole chain. A branch that is a chain makes
@@ -18,7 +20,35 @@ public abstract class Branch<X> {
 
     /** A message on {@code topic}: one that belongs to the waiting run, or to none (ruling 9). */
     public static <X> Branch<X> of(Topic<X> topic) {
-        return new Message<>(Objects.requireNonNull(topic, "topic"));
+        return new Message<>(Objects.requireNonNull(topic, "topic"), null, null);
+    }
+
+    /**
+     * A message on {@code topic} that {@code takes} accepts, given the outcome its wait was entered with. A message it
+     * refuses is not this branch's, as one on another topic is not: the wait goes on waiting, and a NONE is not broken
+     * by it. That is how one press among every press is waited for (a dialog's OK, by its address), and how a message is
+     * matched to a run by something the run was started with rather than by a key the application writes into its
+     * messages (ruling 9). {@code takes} runs on the waiting chain's owner, in the delivery, so it touches nothing.
+     */
+    @SuppressWarnings("unchecked")
+    public static <X> Branch<X> of(Topic<X> topic, BiPredicate<Object, ? super X> takes) {
+        Objects.requireNonNull(takes, "takes");
+        return new Message<>(Objects.requireNonNull(topic, "topic"), (BiPredicate<Object, Object>) takes, null);
+    }
+
+    /**
+     * A message on {@code topic} that {@code takes} accepts, as {@link #of(Topic, BiPredicate)}, arriving as what
+     * {@code as} makes of it: a record's constructor reference, which captures nothing, as ALL's {@code as} is. That is
+     * how two branches of one type are told apart by the links after them: a dialog's OK arrives as {@code Confirmed}
+     * and its Cancel as {@code Declined}, though both are presses, and the next link picks by type as always.
+     */
+    @SuppressWarnings("unchecked")
+    public static <X, Y> Branch<Y> of(Topic<X> topic, BiPredicate<Object, ? super X> takes,
+                                      Function<? super X, ? extends Y> as) {
+        Objects.requireNonNull(takes, "takes");
+        Objects.requireNonNull(as, "as");
+        return new Message<>(Objects.requireNonNull(topic, "topic"), (BiPredicate<Object, Object>) takes,
+                (Function<Object, Object>) as);
     }
 
     /** What the branch is called in a {@link Missing} or a trace. */
@@ -29,10 +59,26 @@ public abstract class Branch<X> {
 
     /** A message branch. */
     static final class Message<X> extends Branch<X> {
-        final Topic<X> topic;
+        final Topic<?> topic;
+        /** What a message must pass, given what its wait was entered with; {@code null} takes every one. */
+        final BiPredicate<Object, Object> where;
+        /** What a message arrives as; {@code null} arrives as itself. */
+        final Function<Object, Object> as;
 
-        Message(Topic<X> topic) {
+        Message(Topic<?> topic, BiPredicate<Object, Object> where, Function<Object, Object> as) {
             this.topic = topic;
+            this.where = where;
+            this.as = as;
+        }
+
+        /** Whether {@code event} is this branch's, in a wait entered with {@code entered}. */
+        boolean hears(Object entered, Object event) {
+            return where == null || where.test(entered, event);
+        }
+
+        /** What {@code event}, which this branch {@link #hears}, arrives at its wait as. */
+        Object arrival(Object event) {
+            return as == null ? event : as.apply(event);
         }
 
         @Override
@@ -42,7 +88,8 @@ public abstract class Branch<X> {
 
         @Override
         boolean takes(Object value) {
-            return topic.payloadType().isInstance(value);
+            // A message arrives only from its own topic, so what is checked here is what it arrived as.
+            return as != null || topic.payloadType().isInstance(value);
         }
     }
 

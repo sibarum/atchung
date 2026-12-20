@@ -303,6 +303,97 @@ class ChainTreeTest {
         assertEquals("start a;start b;took Close[];took Close[];", r.log());
     }
 
+    // ------------------------------------------------------------------------------------------- filtered branches
+
+    @Test
+    void aFilteredBranchTakesOnlyWhatItsFilterPassesAndTheWaitGoesOnWaiting() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> chain = Chain.start("ok", r.ledger(), r.start)
+                .any(Branch.of(ANSWERS, (in, a) -> a.said().equals("ok")))
+                .then(Answer.class, r.ledger, r.took)
+                .build();
+
+        r.begin(chain, "go");
+        r.send(new Answer("cancel"));
+        r.send(new Answer("ok"));
+
+        assertEquals("start go;answered cancel;answered ok;took Answer[said=ok];", r.log(),
+                "the first answer was not this branch's, and the wait was still open for the second");
+    }
+
+    @Test
+    void aFilteredBranchIsGivenWhatItsWaitWasEnteredWithSoEachRunTakesItsOwn() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> chain = Chain.start("rows", r.ledger(), r.start)
+                .any(Branch.of(ANSWERS, (in, a) -> a.said().equals("confirm " + in)))
+                .then(Answer.class, r.ledger, r.took)
+                .build();
+
+        r.bus.publish(chain.topic(), chain.with("row3"));
+        r.bus.publish(chain.topic(), chain.with("row5"));
+        r.settle();
+        r.send(new Answer("confirm row5"));
+
+        assertEquals("start row3;start row5;answered confirm row5;took Answer[said=confirm row5];", r.log(),
+                "a message from no run went only to the run its filter matched, not to every run waiting (ruling 9)");
+    }
+
+    record Confirmed(Answer by) {
+    }
+
+    record Declined(Answer by) {
+    }
+
+    @Test
+    void twoBranchesOfOneTypeArriveAsWhatTheyMakeOfItAndTheNextLinkPicksByThat() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> chain = Chain.start("dialog", r.ledger(), r.start)
+                .any(Branch.of(ANSWERS, (in, a) -> a.said().equals("ok"), Confirmed::new),
+                        Branch.of(ANSWERS, (in, a) -> a.said().equals("cancel"), Declined::new))
+                .then(Confirmed.class, r.ledger, r.took)
+                .or(Declined.class, r.ledger, r.pass)
+                .build();
+
+        r.begin(chain, "a");
+        r.send(new Answer("cancel"));
+        r.begin(chain, "b");
+        r.send(new Answer("ok"));
+
+        assertEquals("start a;answered cancel;pass Declined[by=Answer[said=cancel]];"
+                + "start b;answered ok;took Confirmed[by=Answer[said=ok]];", r.log());
+    }
+
+    @Test
+    void anAllCountsABranchThatArrivesAsSomethingElse() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> chain = Chain.start("both", r.ledger(), r.start)
+                .all(Branch.of(REPLIES), Branch.of(ANSWERS, (in, a) -> true, Confirmed::new))
+                .as((Reply rep, Confirmed c) -> c)
+                .then(Confirmed.class, r.ledger, r.took)
+                .build();
+
+        r.begin(chain, "go");
+        r.send(new Answer("ok"));
+        r.send(new Reply(1));
+
+        assertEquals("start go;answered ok;took Confirmed[by=Answer[said=ok]];", r.log());
+    }
+
+    @Test
+    void aMessageAFilteredBranchRefusesDoesNotBreakANone() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> chain = Chain.start("quiet", r.ledger(), r.start)
+                .none(Branch.of(CLOSES, (in, c) -> false)).within(QUIET)
+                .then(Quiet.class, r.ledger, r.took)
+                .build();
+
+        r.begin(chain, "go");
+        r.send(new Close());
+        r.later(QUIET);
+
+        assertEquals("start go;took Quiet;", r.log());
+    }
+
     // ------------------------------------------------------------------------------------------- ALL
 
     @Test

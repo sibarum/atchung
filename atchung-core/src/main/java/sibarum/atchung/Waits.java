@@ -111,13 +111,24 @@ final class Waits {
         }
         long run = Runs.current();
         for (Ear ear : ears.toArray(new Ear[0])) {
-            if (!ear.open.closed && (run == Runs.NONE || run == ear.open.run.id())) {
-                ear.open.arrive(this, ear.branch, event);
+            if (!ear.open.closed && (run == Runs.NONE || run == ear.open.run.id()) && ear.hears(event)) {
+                ear.open.arrive(this, ear.branch, ear.arrival(event));
             }
         }
     }
 
     private record Ear(Open open, int branch) {
+        /** Whether a filtered branch takes {@code event}; a NONE's closing message ({@code branch < 0}) always. */
+        boolean hears(Object event) {
+            return branch < 0
+                    || !(open.link.branches[branch] instanceof Branch.Message<?> m)
+                    || m.hears(open.entered, event);
+        }
+
+        /** What {@code event} arrives as: what its branch makes of it, or itself. */
+        Object arrival(Object event) {
+            return branch >= 0 && open.link.branches[branch] instanceof Branch.Message<?> m ? m.arrival(event) : event;
+        }
     }
 
     // ------------------------------------------------------------------------------------------- timers
@@ -229,6 +240,8 @@ final class Waits {
         final Chain.Run run;
         Kept kept;
         boolean closed;
+        /** The outcome the wait was entered with, which a filtered message branch is given. */
+        Object entered;
         private Chain.Life[] children;
         private Pending[] deadlines;
 
@@ -244,6 +257,7 @@ final class Waits {
 
         /** Open: listen for the message branches, start the chain branches, and start the timer. */
         void begin(Waits w, Object outcome) {
+            entered = outcome;
             kept = bound(w);
             w.arm(this, kept.bound);
             Branch<?>[] branches = link.branches;

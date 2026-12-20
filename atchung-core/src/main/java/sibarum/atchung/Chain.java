@@ -400,6 +400,9 @@ public final class Chain<T, A, R> {
         void check(String chain) {
             Set<Object> seen = new HashSet<>();
             for (Branch<?> b : branches) {
+                if (b instanceof Branch.Message<?> m && m.where != null) {
+                    continue;   // filtered branches on one topic are told apart by their filters, which the app writes
+                }
                 Object key = b instanceof Branch.Message<?> m ? m.topic : ((Branch.OfChain<?>) b).chain;
                 if (!seen.add(key)) {
                     throw new IllegalArgumentException("chain '" + chain + "': " + label() + " waits for "
@@ -569,6 +572,25 @@ public final class Chain<T, A, R> {
          */
         public Builder<T, A> none(Topic<?>... topics) {
             links.add(new NoneWait(messages(topics)));
+            return this;
+        }
+
+        /**
+         * Wait for none of {@code branches} to arrive before the bound, as {@link #none(Topic[])}: each a message branch,
+         * filtered ({@link Branch#of(Topic, java.util.function.BiPredicate)}) or not. A message its filter refuses does
+         * not break the window.
+         *
+         * @throws IllegalArgumentException if a branch is a chain: that a chain did not end is not a quiet window
+         */
+        public Builder<T, A> none(Branch<?>... branches) {
+            Branch<?>[] checked = branches(branches);
+            for (Branch<?> b : checked) {
+                if (!(b instanceof Branch.Message<?>)) {
+                    throw new IllegalArgumentException("chain '" + name + "': none(...) waits on messages, and "
+                            + b.label() + " is a chain");
+                }
+            }
+            links.add(new NoneWait(checked));
             return this;
         }
 

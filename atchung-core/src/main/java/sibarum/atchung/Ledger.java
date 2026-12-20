@@ -134,7 +134,14 @@ public final class Ledger<T> {
                 throw new NullPointerException("step '" + step.name() + "' returned no state; a step that changes "
                         + "nothing returns the state it was given");
             }
-            if (out.outcome != null) {
+            if (run != null && run.chain().streams(run.position())) {
+                // A during's step, for one item of its stream: the run waits in the during, and goes on only with an
+                // end, so what the step gives goes nowhere, and holding the run again is refused.
+                if (out.held != null) {
+                    throw new IllegalStateException("step '" + step.name() + "' held its run, and it is a during's"
+                            + " step, run for each item while the run waits for an end: it may not hold");
+                }
+            } else if (out.outcome != null) {
                 run.chain().advance(run, out.outcome, owner);
             } else if (run != null && out.held == null) {
                 run.chain().stopped(run, owner);   // sent with the step's sends, so taken back if it throws

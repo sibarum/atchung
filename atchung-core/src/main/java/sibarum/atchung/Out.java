@@ -195,6 +195,16 @@ public final class Out {
         return run != null ? run.life().group : resumed;
     }
 
+    /**
+     * The id of the root run this step's run belongs to: its own for a root run, its parent's for a child run started as
+     * a branch of a wait, 0 when it is in none. What a coordinator that keys its runs by the run it started finds them
+     * by.
+     */
+    public long root() {
+        check();
+        return run == null ? 0 : run.life().group;
+    }
+
     /** Queue {@code work} for the coordinator, between this round and the next. Taken back if the step throws. */
     void between(Inbox.Between work) {
         check();

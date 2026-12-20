@@ -141,7 +141,7 @@ public final class Chain<T, A, R> {
                 Probe.mark(Lane.BUS, stepName, "begins " + id + " " + Cause.format(cause));
             }
         }
-        return start(args, new Run(this, id, 0, Life.root(id, cause)));
+        return start(args, new Run(this, id, 0, Life.root(id, cause, args)));
     }
 
     /** This chain as a branch of another chain's wait: see {@link Branch.OfChain}. */
@@ -246,25 +246,28 @@ public final class Chain<T, A, R> {
         final Parent parent;
         /** The cause every step of the run works in ({@link Builder#runsAreCauses}), or {@link Cause#NONE}. */
         final long cause;
+        /** What the root run started with, which a {@link Branch#ofRun} filter is given; a child run shares its root's. */
+        final Object origin;
         /** Set by the lane of the wait that cut it; read by later rounds, which the tick's rounds order after it. */
         private volatile boolean cut;
 
-        private Life(long group, Parent parent, long cause) {
+        private Life(long group, Parent parent, long cause, Object origin) {
             this.group = group;
             this.parent = parent;
             this.cause = cause;
+            this.origin = origin;
         }
 
         static Life root(long id) {
-            return root(id, Cause.NONE);
+            return root(id, Cause.NONE, null);
         }
 
-        static Life root(long id, long cause) {
-            return new Life(id, null, cause);
+        static Life root(long id, long cause, Object origin) {
+            return new Life(id, null, cause, origin);
         }
 
         static Life child(Parent parent) {
-            return new Life(parent.life().group, parent, parent.life().cause);
+            return new Life(parent.life().group, parent, parent.life().cause, parent.life().origin);
         }
 
         /** Whether this run, or any run it is a child of, has been cut off. */
@@ -514,6 +517,46 @@ public final class Chain<T, A, R> {
         }
     }
 
+    /** A stream until an end ({@link Builder#during}): branch 0 is the stream, the rest its ends. */
+    static final class DuringWait extends Wait {
+        final Ledger<?> ledger;
+        final Step<?, ?> each;
+
+        DuringWait(Branch<?>[] branches, Ledger<?> ledger, Step<?, ?> each) {
+            super(branches);
+            this.ledger = ledger;
+            this.each = each;
+        }
+
+        @Override
+        Waits.Open open(Run run) {
+            return new Waits.DuringOpen(this, run);
+        }
+
+        @Override
+        String label() {
+            StringBuilder s = new StringBuilder("during(").append(branches[0].label()).append(") until(");
+            for (int i = 1; i < branches.length; i++) {
+                s.append(i == 1 ? "" : ", ").append(branches[i].label());
+            }
+            return s.append(')').toString();
+        }
+
+        @Override
+        void check(String chain) {
+            if (branches.length < 2) {
+                throw new IllegalArgumentException("chain '" + chain + "': during(" + branches[0].label() + ") has no"
+                        + " until(...), so nothing ends it but its bound: say what does");
+            }
+            super.check(chain);
+        }
+    }
+
+    /** Whether the link at {@code position} is a {@link Builder#during}, whose step's outcome goes nowhere. */
+    boolean streams(int position) {
+        return links[position] instanceof DuringWait;
+    }
+
     /** An ALL's record, made from its branches' arrivals in order. */
     @FunctionalInterface
     interface Join {
@@ -612,6 +655,43 @@ public final class Chain<T, A, R> {
                 }
             }
             links.add(new NoneWait(checked));
+            return this;
+        }
+
+        /**
+         * Hear a stream until an end (vexelray-framework's {@code docs/plans/flows-first.md}, P3, FFQ2): a wait that
+         * runs {@code each} on {@code ledger}, in the run, for every message {@code stream} takes, and stays open, until
+         * one of the branches {@link #until} names arrives, and goes on with that. A drag the application follows is one
+         * run: its moves each a step, its drop the end. The outcome the link is entered with is the stream's first item
+         * when {@code stream} takes it, so a link entered with the press that began a drag runs {@code each} on the press
+         * too; a press that is its own end is a stream that ends at once. Bounded as every wait is, the whole of it.
+         *
+         * <p>{@code each} gives nothing that goes on: what it gives is dropped, since the run goes on only with an end,
+         * and it may not {@link Out#hold hold} the run, which is open in this wait already. Followed by {@link #until},
+         * and a chain built without one is refused.
+         */
+        public <U, X> Builder<T, A> during(Branch<X> stream, Ledger<U> ledger, Step<U, ? super X> each) {
+            Branch<?>[] one = branches(new Branch<?>[] {stream});
+            if (!(one[0] instanceof Branch.Message<?>)) {
+                throw new IllegalArgumentException("chain '" + name + "': during(...) hears a stream of messages, and "
+                        + stream.label() + " is a chain, which arrives once");
+            }
+            links.add(new DuringWait(one, Objects.requireNonNull(ledger, "ledger"), Objects.requireNonNull(each,
+                    "each")));
+            return this;
+        }
+
+        /** The ends of the {@link #during} before it: the first to arrive closes it, and the run goes on with it. */
+        public Builder<T, A> until(Branch<?>... ends) {
+            if (links.size() < 2 || !(last() instanceof DuringWait d) || d.branches.length > 1) {
+                throw new IllegalStateException("chain '" + name + "': until(...) ends the during(...) just before it,"
+                        + " once");
+            }
+            Branch<?>[] checked = branches(ends);
+            Branch<?>[] all = new Branch<?>[checked.length + 1];
+            all[0] = d.branches[0];
+            System.arraycopy(checked, 0, all, 1, checked.length);
+            links.set(links.size() - 1, new DuringWait(all, d.ledger, d.each));
             return this;
         }
 

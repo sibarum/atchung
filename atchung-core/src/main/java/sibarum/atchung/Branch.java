@@ -51,6 +51,35 @@ public abstract class Branch<X> {
                 (Function<Object, Object>) as);
     }
 
+    /**
+     * A message on {@code topic} that {@code takes} accepts, given what the waiting <b>run started with</b> rather than
+     * what its wait was entered with: the args of its chain's {@link Chain#with}, or of the root run a child run belongs
+     * to. That is how a run hears only what continues it: a drag's moves at the address of the press that began it,
+     * however many links lie between (vexelray-framework's {@code docs/plans/flows-first.md}, P3). Otherwise as
+     * {@link #of(Topic, BiPredicate)}.
+     */
+    @SuppressWarnings("unchecked")
+    public static <X> Branch<X> ofRun(Topic<X> topic, BiPredicate<Object, ? super X> takes) {
+        Objects.requireNonNull(takes, "takes");
+        return new Message<>(Objects.requireNonNull(topic, "topic"), (BiPredicate<Object, Object>) takes, null, true);
+    }
+
+    /** As {@link #ofRun(Topic, BiPredicate)}, arriving as what {@code as} makes of it, as {@link #of(Topic,
+     * BiPredicate, Function)} does. */
+    @SuppressWarnings("unchecked")
+    public static <X, Y> Branch<Y> ofRun(Topic<X> topic, BiPredicate<Object, ? super X> takes,
+                                         Function<? super X, ? extends Y> as) {
+        Objects.requireNonNull(takes, "takes");
+        Objects.requireNonNull(as, "as");
+        return new Message<>(Objects.requireNonNull(topic, "topic"), (BiPredicate<Object, Object>) takes,
+                (Function<Object, Object>) as, true);
+    }
+
+    /** The topic a message branch hears; null for a chain. */
+    public Topic<?> topic() {
+        return this instanceof Message<?> m ? m.topic : null;
+    }
+
     /** What the branch is called in a {@link Missing} or a trace. */
     abstract String label();
 
@@ -65,10 +94,18 @@ public abstract class Branch<X> {
         /** What a message arrives as; {@code null} arrives as itself. */
         final Function<Object, Object> as;
 
+        /** Whether {@link #where} is given what the run started with ({@link #ofRun}), not what the wait was entered with. */
+        final boolean byRun;
+
         Message(Topic<?> topic, BiPredicate<Object, Object> where, Function<Object, Object> as) {
+            this(topic, where, as, false);
+        }
+
+        Message(Topic<?> topic, BiPredicate<Object, Object> where, Function<Object, Object> as, boolean byRun) {
             this.topic = topic;
             this.where = where;
             this.as = as;
+            this.byRun = byRun;
         }
 
         /** Whether {@code event} is this branch's, in a wait entered with {@code entered}. */

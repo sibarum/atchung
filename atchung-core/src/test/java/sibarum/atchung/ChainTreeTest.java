@@ -726,4 +726,88 @@ class ChainTreeTest {
         assertEquals("start go;start go;start go;took go;took Missing;", r.log(),
                 "the stopped branch did not come back as waited for, so the ALL went on with Missing at once");
     }
+
+    // ------------------------------------------------------------------------------- DURING (flows-first P3)
+
+    @Test
+    void aDuringRunsItsStepForEachItemOfTheStreamAndGoesOnWithItsEnd() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> drag = Chain.start("drag", r.ledger(), r.start)
+                .during(Branch.of(TYPED), r.ledger, r.took)
+                .until(Branch.of(CLOSES))
+                .within(Duration.ofSeconds(5))
+                .then(Close.class, r.ledger, r.pass)
+                .build();
+
+        r.begin(drag, "go");
+        r.send(new Typed("a"));
+        r.send(new Typed("b"));
+        r.send(new Close());
+        r.send(new Typed("late"));
+
+        assertEquals("start go;took Typed[text=a];took Typed[text=b];pass Close[];", r.log(),
+                "each move a step, the end goes on, and the stream is not heard after it");
+    }
+
+    @Test
+    void theOutcomeADuringIsEnteredWithIsItsFirstItemWhenTheStreamTakesIt() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> drag = Chain.start("drag", r.ledger(), r.start)
+                .during(Branch.of(TYPED), r.ledger, r.took)
+                .until(Branch.of(CLOSES))
+                .within(Duration.ofSeconds(5))
+                .build();
+
+        r.begin(drag, new Typed("press"));
+        r.send(new Typed("move"));
+
+        assertEquals("start Typed[text=press];took Typed[text=press];took Typed[text=move];", r.log(),
+                "the press that began it is the stream's first item: a press is a stream that ends at once");
+    }
+
+    @Test
+    void aDuringNothingEndsTimesOutAtItsBound() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> drag = Chain.start("drag", r.ledger(), r.start)
+                .during(Branch.of(TYPED), r.ledger, r.took)
+                .until(Branch.of(CLOSES))
+                .within(QUIET)
+                .then(TimedOut.class, r.ledger, r.pass)
+                .build();
+
+        r.begin(drag, "go");
+        r.send(new Typed("a"));
+        r.later(QUIET.plusMillis(1));
+
+        assertEquals("start go;took Typed[text=a];pass TimedOut;", r.log(), "bounded as every wait is, the whole of it");
+    }
+
+    @Test
+    void aDuringWithNoUntilDoesNotBuildAndAnUntilWithNoDuringIsRefused() {
+        Rig r = new Rig();
+        assertThrows(IllegalArgumentException.class, () -> Chain.start("drag", r.ledger(), r.start)
+                .during(Branch.of(TYPED), r.ledger, r.took).within(QUIET).build());
+        assertThrows(IllegalStateException.class, () -> Chain.start("drag", r.ledger(), r.start)
+                .any(Branch.of(TYPED)).until(Branch.of(CLOSES)));
+    }
+
+    @Test
+    void aStreamFilteredByWhatTheRunStartedWithHearsOnlyItsOwnRunsItems() {
+        Rig r = new Rig();
+        Chain<S, Object, Object> drag = Chain.start("rows", r.ledger(), r.start)
+                .then(Object.class, r.ledger, r.pass)                  // a link between: entered with what it gives
+                .during(Branch.ofRun(TYPED, (row, t) -> t.text().startsWith(row + " ")), r.ledger, r.took)
+                .until(Branch.of(CLOSES))
+                .within(Duration.ofSeconds(5))
+                .build();
+
+        r.bus.publish(drag.topic(), drag.with("row1"));
+        r.bus.publish(drag.topic(), drag.with("row2"));
+        r.settle();
+        r.send(new Typed("row2 moved"));
+        r.send(new Typed("row1 moved"));
+
+        assertEquals("start row1;start row2;pass row1;pass row2;took Typed[text=row2 moved];took Typed[text=row1 moved];",
+                r.log(), "each run took only the moves of the row it started on, the filter given its start");
+    }
 }

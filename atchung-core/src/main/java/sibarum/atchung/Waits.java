@@ -128,7 +128,7 @@ final class Waits {
         boolean hears(Object event) {
             return branch < 0
                     || !(open.link.branches[branch] instanceof Branch.Message<?> m)
-                    || m.hears(open.entered, event);
+                    || m.hears(m.byRun ? open.run.life().origin : open.entered, event);
         }
 
         /** What {@code event} arrives as: what its branch makes of it, or itself. */
@@ -364,6 +364,47 @@ final class Waits {
             open.children[branch].cutOff();
             open.deadlines[branch] = null;
             open.arrive(w, branch, new TimedOut(of.chain.name(), "the whole of it", of.bound.duration(), false));
+        }
+    }
+
+    /**
+     * DURING: each arrival on the stream (branch 0) runs the link's step in the run, and the wait stays open; the first
+     * end (any other branch) goes on. The outcome it was entered with is the stream's first item when the stream takes
+     * it.
+     */
+    static final class DuringOpen extends Open {
+        DuringOpen(Chain.Wait link, Chain.Run run) {
+            super(link, run);
+        }
+
+        @Override
+        void begin(Waits w, Object outcome) {
+            super.begin(w, outcome);
+            Branch.Message<?> stream = (Branch.Message<?>) link.branches[0];
+            if (stream.topic.payloadType().isInstance(outcome)
+                    && stream.hears(stream.byRun ? run.life().origin : outcome, outcome)) {
+                arrive(w, 0, stream.arrival(outcome));
+            }
+        }
+
+        @Override
+        void arrive(Waits w, int branch, Object value) {
+            if (branch > 0) {
+                finish(w, value);
+                return;
+            }
+            Chain.DuringWait during = (Chain.DuringWait) link;
+            w.inbox.post(during.ledger.topic(), each(during, value));
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private Step.Transaction<?> each(Chain.DuringWait during, Object value) {
+            return new Step.Transaction(during.each, value, run);
+        }
+
+        @Override
+        void expire(Waits w) {
+            fail(w, new TimedOut(chainName(), link.label(), kept.bound.duration(), kept.byDefault), kept.byDefault);
         }
     }
 

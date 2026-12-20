@@ -212,6 +212,16 @@ public final class Chain<T, A, R> {
         Run at(int p) {
             return new Run(chain, id, p, life);
         }
+
+        /**
+         * The chain's name and the link: what the same program, built again on another bus, gives too. The id is that
+         * bus's count, and the chain and life are objects, so a replay that compares hashes (as a recording does)
+         * would otherwise see every run differ; it maps run ids itself, by the sends that carry them.
+         */
+        @Override
+        public int hashCode() {
+            return 31 * chain.name.hashCode() + position;
+        }
     }
 
     /**

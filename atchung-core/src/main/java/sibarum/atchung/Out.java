@@ -177,6 +177,17 @@ public final class Out {
     }
 
     /**
+     * The run the message being handled belongs to, as it carried it ({@link Runs}): the step's own run when it is in
+     * one, else the run of the message heard ({@link Ledger.Builder#on}), 0 when it belongs to none. A reply to a
+     * request a run sent carries that run back, so a step that hears replies finds here the run each one answers,
+     * which a replay numbers as it numbers the run's own messages.
+     */
+    public long delivered() {
+        check();
+        return Runs.current();
+    }
+
+    /**
      * What the running step's change is undone with: its run's group (the root run's id, so a child run's changes go
      * with its parent's), or the group of the run it resumed, or 0 for a step on its own.
      */

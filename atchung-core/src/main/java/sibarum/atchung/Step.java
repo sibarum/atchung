@@ -95,5 +95,15 @@ public final class Step<T, P> {
         public String toString() {
             return step.name + "(" + args + ")" + (run == null ? "" : " in " + run.chain().name() + " run " + run.id());
         }
+
+        /**
+         * The step's name, the arguments and where the run stands: the same for the same transaction made again on
+         * another bus, so a replay's hash of it matches the recording's (see {@code Chain.Run#hashCode}). Equality
+         * stays identity: two transactions are never the same message.
+         */
+        @Override
+        public int hashCode() {
+            return 31 * (31 * step.name.hashCode() + Objects.hashCode(args)) + Objects.hashCode(run);
+        }
     }
 }

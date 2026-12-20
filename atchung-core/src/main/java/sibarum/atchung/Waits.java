@@ -83,6 +83,12 @@ final class Waits {
             }
             link.open(run).begin(w, outcome);
         }
+
+        /** The run and what it arrives with: the link is an object, named by the run's position ({@link Chain.Run}). */
+        @Override
+        public int hashCode() {
+            return 31 * run.hashCode() + java.util.Objects.hashCode(outcome);
+        }
     }
 
     /** A child run ended, with {@code value}: it arrives at the wait that started it, if that still waits. */

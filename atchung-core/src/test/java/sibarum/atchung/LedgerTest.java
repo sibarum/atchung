@@ -237,4 +237,19 @@ class LedgerTest {
 
         assertEquals(List.of(notes.topic(), SAID), inbox.topics());
     }
+
+    @Test
+    void theSameTransactionMadeOnAnotherBusHashesTheSame() {
+        // A replay builds the program again on a bus of its own and compares what it sends by hash: a run's number,
+        // the chain and the step are that bus's, so the hash is the step's name, the arguments and the link.
+        int[] hashes = new int[2];
+        for (int i = 0; i < 2; i++) {
+            Atchung bus = Atchung.create();
+            Ledger.Builder<Notes> b = Ledger.of(new Notes(List.of()));
+            Step<Notes, String> add = b.step("add", (notes, line, out) -> notes.with(line));
+            Ledger<Notes> notes = b.build(bus.tick(null).inbox("notes"), "test.notes", 16);
+            hashes[i] = Chain.start("noted", notes, add).build().with("one").hashCode();
+        }
+        assertEquals(hashes[0], hashes[1]);
+    }
 }

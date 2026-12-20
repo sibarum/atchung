@@ -281,6 +281,20 @@ Opus in-band FEC · RFC 5389/8445/5766 (STUN/ICE/TURN).
    interoperate with QUIC / WebRTC data channels (works with browsers, but heavy)?
 5. **Congestion controller:** ship a simple game-grade throttle first, or invest in a real
    media-grade controller up front?
+6. **Encryption on the TCP transport** (raised 2026-12-20 by vexelray-knowledge-engine, its M6 plan
+   G1). Question 3 and phase 5 cover the UDP transport's AEAD. The TCP transport, which
+   vexelray-runtime's accepted links and the engine's clients use, is plain, and vexelray-runtime
+   leaves TLS on TCP to elektro-Q (its clean-slate.md Q23, "What it leaves open"). The engine is
+   working around it: its clients prove passwords and tokens without sending them, and its server
+   refuses TCP beyond loopback unless told otherwise. But rows still cross in clear. *Asked:*
+   TLS (the JDK's `SSLEngine`, which must build under native-image with no config), or the same
+   AEAD handshake phase 5 builds for UDP, over the stream? Is it on by default? And how is a key
+   or certificate given to an end?
+7. **A peer's remote address on an accepted connection** (raised 2026-12-20, the engine's M6 G2).
+   `TcpTransport` accepts a `Socket` that knows its remote address, but nothing above it learns the
+   address, so vexelray-runtime's `Peer` cannot carry it. The engine wants it to throttle failed
+   logins per address and to record it in its security audit. *Asked:* expose it per connection,
+   so the runtime can add it to `Peer`.
 
 ### Recommended default path (pending your call)
 

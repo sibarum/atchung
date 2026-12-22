@@ -37,6 +37,18 @@ public interface Transport extends AutoCloseable {
     /** Installs the callback invoked as peers connect and disconnect. */
     void onPeer(PeerListener listener);
 
+    /**
+     * Drops the connection to {@code peer} alone and leaves every other up. Each side hears {@code onDisconnected};
+     * on this side it may run on the calling thread, before this returns. Frames already sent to the peer go first
+     * where the medium keeps them. A frame already received from it may still be delivered. A peer that is not
+     * connected is ignored.
+     *
+     * @throws UnsupportedOperationException if this transport cannot drop one peer, which is the default
+     */
+    default void disconnect(PeerId peer) {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot disconnect one peer");
+    }
+
     /** Shuts the transport down and releases all connections. Idempotent. */
     @Override
     void close();

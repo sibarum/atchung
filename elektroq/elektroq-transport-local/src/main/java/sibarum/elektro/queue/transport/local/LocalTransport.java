@@ -132,6 +132,15 @@ public final class LocalTransport implements Transport {
     }
 
     @Override
+    public void disconnect(PeerId peer) {
+        Peer link = connections.get(peer.handle());
+        if (link != null) {
+            disconnect(peer.handle());
+            link.remote.owner.disconnectAfterFrames(link.remote.sourceId);
+        }
+    }
+
+    @Override
     public void close() {
         if (closed) {
             return;
@@ -169,7 +178,12 @@ public final class LocalTransport implements Transport {
     private void deliverLoop() {
         try {
             while (!closed) {
-                dispatch(inbox.take());
+                Inbound in = inbox.take();
+                if (in.frame == null) {
+                    disconnect(in.source.handle());
+                } else {
+                    dispatch(in);
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -207,14 +221,24 @@ public final class LocalTransport implements Transport {
 
     /** Enqueues an inbound frame for this transport's deliver loop; blocks if the inbox is full. */
     private void receive(PeerId source, byte[] frame) {
-        if (closed) {
-            return;
+        if (closed || !connections.containsKey(source.handle())) {
+            return;     // this side dropped the link, and the sender has yet to hear it
         }
         try {
             inbox.put(new Inbound(source, frame));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ElektroException("Interrupted delivering to '" + endpoint + "'", e);
+        }
+    }
+
+    /**
+     * The other side dropped this link: disconnect once the frames it sent first are delivered, as a socket's end of
+     * stream comes after its bytes. A full inbox is not waited for; the link then goes at once.
+     */
+    private void disconnectAfterFrames(PeerId source) {
+        if (closed || !inbox.offer(new Inbound(source, null))) {
+            disconnect(source.handle());
         }
     }
 
@@ -263,5 +287,6 @@ public final class LocalTransport implements Transport {
     /** The counterpart transport plus the {@link PeerId} it uses to refer to <em>this</em> side. */
     private record RemoteEnd(LocalTransport owner, PeerId sourceId) {}
 
+    /** A frame and who sent it; a null frame is the sender dropping the link. */
     private record Inbound(PeerId source, byte[] frame) {}
 }

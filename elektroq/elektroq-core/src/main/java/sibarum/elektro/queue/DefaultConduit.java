@@ -153,6 +153,16 @@ public final class DefaultConduit implements Conduit, FrameListener, PeerListene
         peerListeners.remove(listener);
     }
 
+    @Override
+    public void disconnect(PeerId peer) {
+        if (peer.isBroadcast()) {
+            throw new IllegalArgumentException("disconnect names one peer; close() drops them all");
+        }
+        if (peers.contains(peer)) {
+            transport.disconnect(peer);
+        }
+    }
+
     /** Tell every peer listener, absorbing a fault in one so it neither refuses the peer nor silences the rest. */
     private void announce(PeerId peer, boolean connected) {
         for (PeerListener listener : peerListeners) {

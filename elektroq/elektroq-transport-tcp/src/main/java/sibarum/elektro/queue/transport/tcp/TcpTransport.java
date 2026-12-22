@@ -185,6 +185,14 @@ public final class TcpTransport implements Transport {
     }
 
     @Override
+    public void disconnect(PeerId peer) {
+        Connection connection = connections.get(peer.handle());
+        if (connection != null) {
+            disconnect(connection);
+        }
+    }
+
+    @Override
     public void close() {
         if (closed) {
             return;
@@ -258,7 +266,7 @@ public final class TcpTransport implements Transport {
     private void readLoop(Connection connection) {
         try {
             DataInputStream in = connection.in;
-            while (!closed) {
+            while (serving(connection)) {
                 int length = in.readInt();
                 if (length < 0 || length > MAX_FRAME_BYTES) {
                     throw new ElektroException("Illegal frame length: " + length);
@@ -270,7 +278,7 @@ public final class TcpTransport implements Transport {
         } catch (EOFException eof) {
             // Peer closed the connection cleanly.
         } catch (IOException e) {
-            if (!closed) {
+            if (serving(connection)) {
                 fault("connection to peer " + connection.peer.handle() + " faulted", e);
             }
         } catch (ElektroException e) {
@@ -310,6 +318,11 @@ public final class TcpTransport implements Transport {
     private static void fault(String what, Throwable cause) {
         System.err.println("[elektroq] tcp: " + what + ": " + cause);
         cause.printStackTrace(System.err);
+    }
+
+    /** Whether {@code connection} is still ours to read: not once it was disconnected, or the transport closed. */
+    private boolean serving(Connection connection) {
+        return !closed && connections.containsKey(connection.peer.handle());
     }
 
     private void disconnect(Connection connection) {

@@ -3,6 +3,7 @@ package sibarum.elektro.queue;
 import sibarum.elektro.queue.message.MessageRegistry;
 import sibarum.elektro.queue.message.MessageType;
 import sibarum.elektro.queue.message.PeerId;
+import sibarum.elektro.queue.transport.Transport;
 
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
@@ -45,7 +46,8 @@ public interface Conduit extends AutoCloseable {
 
     /**
      * Calls {@code listener} as peers connect and disconnect, so an application can start and stop per-peer work
-     * rather than poll {@link #peers()}. It runs on the transport's thread for that peer, after the conduit has
+     * rather than poll {@link #peers()}. It runs on the transport's thread for that peer, or on the thread that called
+     * {@link #disconnect}, after the conduit has
      * updated {@link #peers()}, and must not block. A listener that throws is reported and skipped: it neither
      * refuses the peer nor stops the other listeners.
      */
@@ -53,6 +55,14 @@ public interface Conduit extends AutoCloseable {
 
     /** Stops calling {@code listener}. A listener that was never added is ignored. */
     void removePeerListener(sibarum.elektro.queue.transport.PeerListener listener);
+
+    /**
+     * Drops the connection to {@code peer} alone, as {@link Transport#disconnect} says: requests waiting on it fail,
+     * and the peer listeners hear it go. A peer that is not connected is ignored.
+     *
+     * @throws UnsupportedOperationException if the transport cannot drop one peer
+     */
+    void disconnect(PeerId peer);
 
     /** Closes the transport and all connections. Idempotent. */
     @Override

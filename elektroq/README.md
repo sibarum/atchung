@@ -393,7 +393,8 @@ Working today: the core triad, compile-time codecs (primitives, `String`, `byte[
 messages), the TCP and in-VM local transports, request/reply with timeouts and disconnect
 handling, and a native-image build. The stream transports (TCP, UDS) take a `sendTimeout` that drops a peer
 whose writes stay blocked, so one stalled reader cannot hold a sender for ever; TCP takes a `liveness`, which
-keeps an idle connection up with empty frames and drops a peer that has gone silent; a UDS listener clears a socket file
+keeps an idle connection up with empty frames and drops a peer that has gone silent, and a `connectTimeout`, which
+bounds a dial to a machine that does not answer; a UDS listener clears a socket file
 a crash left behind (only when nobody answers a dial to it); and `Conduit.addPeerListener` reports peers coming and
 going.
 

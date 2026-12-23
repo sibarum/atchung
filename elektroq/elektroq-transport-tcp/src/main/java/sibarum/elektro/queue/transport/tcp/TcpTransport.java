@@ -79,6 +79,8 @@ public final class TcpTransport implements Transport {
     private volatile long beatNanos;
     /** How long a read may wait for a byte before its peer is dropped, in milliseconds; 0 for no bound. */
     private volatile int silenceMillis;
+    /** How long a dial may take, in milliseconds; 0 for as long as the system waits. */
+    private volatile int connectMillis;
 
     private TcpTransport(Mode mode, InetSocketAddress address) {
         this.mode = mode;
@@ -116,6 +118,20 @@ public final class TcpTransport implements Transport {
         }
         this.beatNanos = beat.toNanos();
         this.silenceMillis = (int) silence.toMillis();
+        return this;
+    }
+
+    /**
+     * Bound how long {@link #start()} waits for the remote to answer when this transport dials: past {@code timeout} the
+     * start fails. A machine that is gone answers nothing, and the system waits for it 20 s or more. {@code null} or
+     * zero for no bound of its own, the default. It says nothing to a listening transport. Set before {@link #start()}.
+     */
+    public TcpTransport connectTimeout(java.time.Duration timeout) {
+        if (timeout != null && (timeout.isNegative() || timeout.toMillis() > Integer.MAX_VALUE)) {
+            throw new IllegalArgumentException("connectTimeout must be from 0 to " + Integer.MAX_VALUE + " ms, was "
+                    + timeout);
+        }
+        this.connectMillis = timeout == null ? 0 : (int) Math.max(timeout.isZero() ? 0 : 1, timeout.toMillis());
         return this;
     }
 
@@ -199,7 +215,7 @@ public final class TcpTransport implements Transport {
                 threads.submit(this::acceptLoop);
             } else {
                 Socket socket = new Socket();
-                socket.connect(address);
+                socket.connect(address, connectMillis);
                 register(socket);
             }
             if (sendTimeoutNanos > 0) {

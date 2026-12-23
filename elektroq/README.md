@@ -392,7 +392,8 @@ mvn -Pnative verify     # + build and run the native smoke test (GraalVM require
 Working today: the core triad, compile-time codecs (primitives, `String`, `byte[]`, nested
 messages), the TCP and in-VM local transports, request/reply with timeouts and disconnect
 handling, and a native-image build. The stream transports (TCP, UDS) take a `sendTimeout` that drops a peer
-whose writes stay blocked, so one stalled reader cannot hold a sender for ever; a UDS listener clears a socket file
+whose writes stay blocked, so one stalled reader cannot hold a sender for ever; TCP takes a `liveness`, which
+keeps an idle connection up with empty frames and drops a peer that has gone silent; a UDS listener clears a socket file
 a crash left behind (only when nobody answers a dial to it); and `Conduit.addPeerListener` reports peers coming and
 going.
 

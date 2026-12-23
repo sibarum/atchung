@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -41,11 +42,19 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p><b>A peer that stops reading</b> fills its receive buffer, and a write to it then blocks — by default for
  * ever, holding that connection's write lock. {@link #sendTimeout} bounds it: a write still blocked after the
  * timeout drops the peer, so the send fails, the peer is reported disconnected, and the sender is free again.
+ *
+ * <p><b>A peer that vanishes</b> without closing, its machine or a router between gone, is not reported by TCP while
+ * nothing is sent to it. {@link #liveness} finds it: each end writes an empty frame when it has written nothing for a
+ * while, and drops a peer nothing has arrived from for longer. An empty frame is never handed to the
+ * {@link FrameListener}, whether or not liveness is set here.
  */
 public final class TcpTransport implements Transport {
 
     /** Upper bound on a single frame, guarding against a corrupt or hostile length prefix. */
     private static final int MAX_FRAME_BYTES = 64 * 1024 * 1024;
+
+    /** What {@link #liveness} writes to a peer when there is nothing else to: a length of 0, and no bytes. */
+    private static final byte[] BEAT = new byte[0];
 
     private static final PeerListener NO_PEER_LISTENER = new PeerListener() {
         @Override public void onConnected(PeerId peer) { }
@@ -66,6 +75,10 @@ public final class TcpTransport implements Transport {
     private volatile boolean closed;
     /** How long one write may block before its peer is dropped; 0 for no bound. */
     private volatile long sendTimeoutNanos;
+    /** How long a connection goes unwritten before it is written a {@link #BEAT}; 0 for no liveness. */
+    private volatile long beatNanos;
+    /** How long a read may wait for a byte before its peer is dropped, in milliseconds; 0 for no bound. */
+    private volatile int silenceMillis;
 
     private TcpTransport(Mode mode, InetSocketAddress address) {
         this.mode = mode;
@@ -83,6 +96,48 @@ public final class TcpTransport implements Transport {
         }
         this.sendTimeoutNanos = timeout == null ? 0L : timeout.toNanos();
         return this;
+    }
+
+    /**
+     * Keep each connection alive, and notice when its peer is not: an empty frame is written to a peer that has been
+     * written nothing for {@code beat}, and a peer from which not one byte has arrived for {@code silence} is dropped,
+     * and reported by {@code onDisconnected}. Off by default. Set before {@link #start()}.
+     *
+     * <p><b>Both ends must set it</b>, and this end's {@code silence} must be longer than the other's {@code beat}: an
+     * idle peer that writes no beats is silent, and is dropped. Several times longer, so one late beat costs nothing.
+     *
+     * <p>Only waiting for bytes counts as silence. A large frame arriving slowly is not silent, and neither is a peer
+     * whose last frame the listener is still busy with, since nothing is being read from it meanwhile.
+     */
+    public TcpTransport liveness(java.time.Duration beat, java.time.Duration silence) {
+        if (beat.toMillis() <= 0 || silence.compareTo(beat) <= 0 || silence.toMillis() > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("liveness needs a beat of 1 ms or more and a longer silence, was "
+                    + beat + " and " + silence);
+        }
+        this.beatNanos = beat.toNanos();
+        this.silenceMillis = (int) silence.toMillis();
+        return this;
+    }
+
+    /** Write {@code connection} a {@link #BEAT} whenever nothing has been written to it for the beat's time. */
+    private void beat(Connection connection) {
+        while (serving(connection)) {
+            long left = beatNanos - (System.nanoTime() - connection.wroteAt);
+            if (left <= 0 && connection.writingSince == 0) {
+                try {
+                    connection.write(BEAT);
+                } catch (ElektroException e) {
+                    return;     // the write closed the socket, so the read loop reports the peer gone
+                }
+                continue;
+            }
+            try {
+                // at least 1 ms; a write in progress is looked at again after a whole beat
+                Thread.sleep(java.time.Duration.ofNanos(left > 0 ? Math.max(1_000_000L, left) : beatNanos));
+            } catch (InterruptedException e) {
+                return;         // the transport closed
+            }
+        }
     }
 
     /**
@@ -251,6 +306,7 @@ public final class TcpTransport implements Transport {
      */
     private void register(Socket socket) throws IOException {
         socket.setTcpNoDelay(true);
+        socket.setSoTimeout(silenceMillis);
         Connection connection = new Connection(new PeerId(nextPeerId.getAndIncrement()), socket);
         connections.put(connection.peer.handle(), connection);
         try {
@@ -261,6 +317,9 @@ public final class TcpTransport implements Transport {
             throw e;
         }
         threads.submit(() -> readLoop(connection));
+        if (beatNanos > 0) {
+            threads.submit(() -> beat(connection));
+        }
     }
 
     private void readLoop(Connection connection) {
@@ -271,12 +330,20 @@ public final class TcpTransport implements Transport {
                 if (length < 0 || length > MAX_FRAME_BYTES) {
                     throw new ElektroException("Illegal frame length: " + length);
                 }
+                if (length == 0) {
+                    continue;       // a beat: that it arrived is all it says
+                }
                 byte[] frame = new byte[length];
                 in.readFully(frame);
                 dispatch(connection, frame);
             }
         } catch (EOFException eof) {
             // Peer closed the connection cleanly.
+        } catch (SocketTimeoutException e) {
+            if (serving(connection)) {
+                System.err.println("[elektroq] tcp: nothing arrived from peer " + connection.peer.handle() + " for "
+                        + silenceMillis + " ms; the peer was dropped");
+            }
         } catch (IOException e) {
             if (serving(connection)) {
                 fault("connection to peer " + connection.peer.handle() + " faulted", e);
@@ -356,6 +423,8 @@ public final class TcpTransport implements Transport {
         private final Object writeLock = new Object();
         /** When the write in progress began, by {@link System#nanoTime()}; 0 when none is. */
         volatile long writingSince;
+        /** When the last write ended, by {@link System#nanoTime()}: a beat is due a beat's time after. */
+        volatile long wroteAt = System.nanoTime();
         /** Set by the watch when it dropped this peer for a write that did not finish in time. */
         volatile boolean timedOut;
 
@@ -381,6 +450,7 @@ public final class TcpTransport implements Transport {
                     }
                     throw new ElektroException("Failed to send to peer " + peer.handle() + ": " + e.getMessage(), e);
                 } finally {
+                    wroteAt = System.nanoTime();
                     writingSince = 0L;
                 }
             }

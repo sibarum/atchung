@@ -76,6 +76,10 @@ public final class UdsTransport implements Transport {
     private volatile PeerListener peerListener = NO_PEER_LISTENER;
     private volatile ServerSocketChannel serverChannel;
     private volatile boolean closed;
+    /** Set once it takes no more connections, whether or not it keeps the ones it has. */
+    private volatile boolean stopped;
+    /** The accept loop's thread, which {@link #stopAccepting()} waits for, so it leaves no connection half taken in. */
+    private volatile Thread acceptor;
     /** How long one write may block before its peer is dropped; 0 for no bound. */
     private volatile long sendTimeoutNanos;
 
@@ -122,7 +126,7 @@ public final class UdsTransport implements Transport {
             UnixDomainSocketAddress address = UnixDomainSocketAddress.of(socketPath);
             if (mode == Mode.LISTENING) {
                 this.serverChannel = bind(address);
-                threads.submit(this::acceptLoop);
+                acceptor = Thread.ofVirtual().name("elektroq-uds-accept").start(this::acceptLoop);
                 if (sendTimeoutNanos > 0) {
                     threads.submit(this::watchWrites);
                 }
@@ -177,27 +181,43 @@ public final class UdsTransport implements Transport {
     }
 
     @Override
+    public synchronized void stopAccepting() {
+        if (stopped) {
+            return;     // the path may be another listener's by now
+        }
+        stopped = true;
+        ServerSocketChannel channel = serverChannel;
+        if (channel == null) {
+            return;     // it does not listen, or never bound: the file, if there is one, is not its own
+        }
+        closeQuietly(channel);
+        Thread loop = acceptor;
+        if (loop != null && loop != Thread.currentThread()) {
+            try {
+                loop.join(java.time.Duration.ofSeconds(1));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        try {
+            Files.deleteIfExists(socketPath); // don't leave a stale socket file behind
+        } catch (IOException ignored) {
+            // best effort
+        }
+    }
+
+    @Override
     public void close() {
         if (closed) {
             return;
         }
         closed = true;
-        ServerSocketChannel channel = serverChannel;
-        if (channel != null) {
-            closeQuietly(channel);
-        }
+        stopAccepting();
         for (Connection connection : connections.values()) {
             connection.closeQuietly();
         }
         connections.clear();
         threads.shutdownNow();
-        if (mode == Mode.LISTENING) {
-            try {
-                Files.deleteIfExists(socketPath); // don't leave a stale socket file behind
-            } catch (IOException ignored) {
-                // best effort
-            }
-        }
     }
 
     // --- internals --------------------------------------------------------------
@@ -253,7 +273,7 @@ public final class UdsTransport implements Transport {
     }
 
     /**
-     * Accepts until the transport is closed.
+     * Accepts until the transport stops accepting.
      *
      * <p>A listener that faults while the transport still believes it is open is the one failure here that
      * nothing downstream can infer: the socket file is still on disk, {@code state()} still says open, and the
@@ -261,15 +281,30 @@ public final class UdsTransport implements Transport {
      */
     private void acceptLoop() {
         ServerSocketChannel channel = serverChannel;
-        while (!closed) {
+        while (!stopped) {
+            SocketChannel accepted;
             try {
-                register(channel.accept());
+                accepted = channel.accept();
             } catch (IOException e) {
-                if (!closed) {
+                if (!stopped) {
                     fault("listener on " + socketPath + " faulted; no further connections will be accepted", e);
                 }
                 return;
+            }
+            if (stopped) {
+                closeQuietly(accepted);
+                return;
+            }
+            try {
+                register(accepted);
+            } catch (IOException e) {
+                // It left before it was taken into service: the listener has not faulted.
+                closeQuietly(accepted);
             } catch (RuntimeException e) {
+                if (closed) {
+                    closeQuietly(accepted);
+                    return;
+                }
                 // register() runs peerListener.onConnected inline, so application code shares this thread.
                 // Letting it through would end the accept loop for good — and end it inside a submitted task,
                 // where the throwable goes into a Future nobody reads. One peer's registration failing is not
@@ -299,6 +334,10 @@ public final class UdsTransport implements Transport {
             connections.remove(connection.peer.handle());
             connection.closeQuietly();
             throw e;
+        }
+        if (closed) {       // while it was being taken in: close() may not have seen it
+            disconnect(connection);
+            return;
         }
         threads.submit(() -> readLoop(connection));
     }
@@ -378,7 +417,7 @@ public final class UdsTransport implements Transport {
         return bytes;
     }
 
-    private static void closeQuietly(ServerSocketChannel channel) {
+    private static void closeQuietly(java.io.Closeable channel) {
         try {
             channel.close();
         } catch (IOException ignored) {

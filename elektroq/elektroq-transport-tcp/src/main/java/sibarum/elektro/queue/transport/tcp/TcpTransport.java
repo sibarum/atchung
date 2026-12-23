@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
@@ -81,6 +82,10 @@ public final class TcpTransport implements Transport {
     private volatile int silenceMillis;
     /** How long a dial may take, in milliseconds; 0 for as long as the system waits. */
     private volatile int connectMillis;
+    /** The accept loop's thread, which {@link #close()} waits for: the port is not free until it is out of accept. */
+    private volatile Thread acceptor;
+    /** Set once it takes no more connections, whether or not it keeps the ones it has. */
+    private volatile boolean stopped;
 
     private TcpTransport(Mode mode, InetSocketAddress address) {
         this.mode = mode;
@@ -212,7 +217,7 @@ public final class TcpTransport implements Transport {
                 socket.setReuseAddress(true);
                 socket.bind(address);
                 this.serverSocket = socket;
-                threads.submit(this::acceptLoop);
+                acceptor = Thread.ofVirtual().name("elektroq-tcp-accept").start(this::acceptLoop);
             } else {
                 Socket socket = new Socket();
                 socket.connect(address, connectMillis);
@@ -264,15 +269,22 @@ public final class TcpTransport implements Transport {
     }
 
     @Override
+    public void stopAccepting() {
+        stopped = true;
+        ServerSocket socket = serverSocket;
+        if (socket != null) {
+            closeQuietly(socket);
+        }
+        awaitAcceptor();
+    }
+
+    @Override
     public void close() {
         if (closed) {
             return;
         }
         closed = true;
-        ServerSocket socket = serverSocket;
-        if (socket != null) {
-            closeQuietly(socket);
-        }
+        stopAccepting();
         for (Connection connection : connections.values()) {
             connection.closeQuietly();
         }
@@ -283,7 +295,23 @@ public final class TcpTransport implements Transport {
     // --- internals --------------------------------------------------------------
 
     /**
-     * Accepts until the transport is closed.
+     * Wait for the accept loop to end, so that when {@link #close()} returns the port can be listened at again, and no
+     * connection it was taking in is left open behind it. The loop may itself be in application code, or be the caller.
+     */
+    private void awaitAcceptor() {
+        Thread loop = acceptor;
+        if (loop == null || loop == Thread.currentThread()) {
+            return;
+        }
+        try {
+            loop.join(java.time.Duration.ofSeconds(1));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Accepts until the transport stops accepting.
      *
      * <p>A listener that faults while the transport still believes it is open is the one failure here that
      * nothing downstream can infer: {@code state()} still says open, {@link #boundPort()} still answers, and
@@ -291,15 +319,30 @@ public final class TcpTransport implements Transport {
      */
     private void acceptLoop() {
         ServerSocket socket = serverSocket;
-        while (!closed) {
+        while (!stopped) {
+            Socket accepted;
             try {
-                register(socket.accept());
+                accepted = socket.accept();
             } catch (IOException e) {
-                if (!closed) {
+                if (!stopped) {
                     fault("listener on " + address + " faulted; no further connections will be accepted", e);
                 }
                 return;
+            }
+            if (stopped) {
+                closeQuietly(accepted);
+                return;
+            }
+            try {
+                register(accepted);
+            } catch (IOException e) {
+                // It left before it was taken into service, as a probe may: the listener has not faulted.
+                closeQuietly(accepted);
             } catch (RuntimeException e) {
+                if (closed) {
+                    closeQuietly(accepted);
+                    return;
+                }
                 // register() runs peerListener.onConnected inline, so application code shares this thread.
                 // Letting it through would end the accept loop for good — and end it inside a submitted task,
                 // where the throwable goes into a Future nobody reads. One peer's registration failing is not
@@ -332,6 +375,10 @@ public final class TcpTransport implements Transport {
             connection.closeQuietly();
             throw e;
         }
+        if (closed) {       // while it was being taken in: close() may not have seen it
+            disconnect(connection);
+            return;
+        }
         threads.submit(() -> readLoop(connection));
         if (beatNanos > 0) {
             threads.submit(() -> beat(connection));
@@ -343,6 +390,7 @@ public final class TcpTransport implements Transport {
             DataInputStream in = connection.in;
             while (serving(connection)) {
                 int length = in.readInt();
+                connection.spoke = true;
                 if (length < 0 || length > MAX_FRAME_BYTES) {
                     throw new ElektroException("Illegal frame length: " + length);
                 }
@@ -361,7 +409,8 @@ public final class TcpTransport implements Transport {
                         + silenceMillis + " ms; the peer was dropped");
             }
         } catch (IOException e) {
-            if (serving(connection)) {
+            // One reset before it said anything is a load balancer's check, or a dialler that thought again: no fault.
+            if (serving(connection) && (connection.spoke || !(e instanceof SocketException))) {
                 fault("connection to peer " + connection.peer.handle() + " faulted", e);
             }
         } catch (ElektroException e) {
@@ -421,7 +470,7 @@ public final class TcpTransport implements Transport {
         return bytes;
     }
 
-    private static void closeQuietly(ServerSocket socket) {
+    private static void closeQuietly(java.io.Closeable socket) {
         try {
             socket.close();
         } catch (IOException ignored) {
@@ -431,6 +480,8 @@ public final class TcpTransport implements Transport {
 
     /** One peer connection: a socket, its buffered streams, and a per-connection write lock. */
     private final class Connection {
+        /** Whether anything has arrived from it; only its read loop asks. */
+        boolean spoke;
 
         private final PeerId peer;
         private final Socket socket;

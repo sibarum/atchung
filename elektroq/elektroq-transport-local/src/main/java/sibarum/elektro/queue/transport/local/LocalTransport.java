@@ -55,6 +55,8 @@ public final class LocalTransport implements Transport {
     private volatile FrameListener frameListener = (source, frame) -> { };
     private volatile PeerListener peerListener = NO_PEER_LISTENER;
     private volatile boolean closed;
+    /** Set once it takes no more connections, whether or not it keeps the ones it has. */
+    private volatile boolean stopped;
 
     private LocalTransport(Mode mode, String endpoint, int inboxCapacity) {
         this.mode = mode;
@@ -141,14 +143,20 @@ public final class LocalTransport implements Transport {
     }
 
     @Override
+    public void stopAccepting() {
+        stopped = true;
+        if (mode == Mode.LISTENING) {
+            LocalSwitch.INSTANCE.unbind(endpoint, this);
+        }
+    }
+
+    @Override
     public void close() {
         if (closed) {
             return;
         }
         closed = true;
-        if (mode == Mode.LISTENING) {
-            LocalSwitch.INSTANCE.unbind(endpoint, this);
-        }
+        stopAccepting();
         // Tear down every link from this side; the counterpart is notified symmetrically.
         for (Peer peer : connections.values()) {
             disconnect(peer.localId.handle());
@@ -173,6 +181,11 @@ public final class LocalTransport implements Transport {
 
         server.peerListener.onConnected(serverSideId);
         client.peerListener.onConnected(clientSideId);
+        if (server.stopped) {       // since it was dialled: its close may not have seen this one
+            client.disconnect(clientSideId.handle());
+            server.disconnect(serverSideId.handle());
+            throw new ElektroException("No local endpoint bound at '" + server.endpoint + "'");
+        }
     }
 
     private void deliverLoop() {

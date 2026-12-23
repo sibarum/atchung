@@ -49,6 +49,17 @@ public interface Transport extends AutoCloseable {
         throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot disconnect one peer");
     }
 
+    /**
+     * Stops a listening transport taking new connections, and leaves the ones it has up until {@link #close()}. When it
+     * returns, a dial is refused, and its address can be listened at by another. Idempotent. A transport that does not
+     * listen ignores it.
+     *
+     * @throws UnsupportedOperationException if this transport cannot, which is the default
+     */
+    default void stopAccepting() {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot stop accepting and stay open");
+    }
+
     /** Shuts the transport down and releases all connections. Idempotent. */
     @Override
     void close();

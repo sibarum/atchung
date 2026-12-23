@@ -182,6 +182,11 @@ public final class DefaultConduit implements Conduit, FrameListener, PeerListene
     }
 
     @Override
+    public void stopAccepting() {
+        transport.stopAccepting();
+    }
+
+    @Override
     public void close() {
         ConduitState prev = state.getAndSet(ConduitState.CLOSING);
         if (prev == ConduitState.CLOSED || prev == ConduitState.CLOSING) {

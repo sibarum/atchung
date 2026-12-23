@@ -64,6 +64,14 @@ public interface Conduit extends AutoCloseable {
      */
     void disconnect(PeerId peer);
 
+    /**
+     * Takes no new peers and keeps the ones there are, as {@link Transport#stopAccepting} says, so that a listener may
+     * finish with its peers after its address has stopped answering.
+     *
+     * @throws UnsupportedOperationException if the transport cannot
+     */
+    void stopAccepting();
+
     /** Closes the transport and all connections. Idempotent. */
     @Override
     void close();
